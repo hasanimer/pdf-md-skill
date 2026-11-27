@@ -87,8 +87,14 @@ def page_rows(page):
             if shift <= 0.3 * small:
                 home = row
             elif small <= 0.8 * big and shift <= 0.6 * big \
-                    and min(row["y1"], p["y1"]) - max(row["y0"], p["y0"]) > 0:
-                home = row          # üst/alt simge
+                    and min(row["y1"], p["y1"]) - max(row["y0"], p["y0"]) > 0 \
+                    and not (min(row["y1"], p["y1"]) - max(row["y0"], p["y0"])
+                             < 0.8 * min(row["y1"] - row["y0"], p["y1"] - p["y0"])
+                             and any(min(q["x1"], p["x1"]) - max(q["x0"], p["x0"]) > 2 for q in row["pieces"])):
+                # Üst/alt simge satırının içinde durur. Satıra dikeyde yalnız kısmen değen ve
+                # yatayda metnin üstüne binen parça ayrı bir satırdır (ör. sayfa sonunda kesilmiş
+                # satırdan artan dipnot işareti ile hemen altındaki altbilgi).
+                home = row
             if home:
                 break
         if home is None:
@@ -107,8 +113,31 @@ def page_rows(page):
                     and len("".join(s["text"] for s in b["spans"]).strip()) >= 12:
                 split += 1
                 break
-    multicol = split >= max(4, 0.3 * len(rows))
+    multicol = split >= max(4, 0.3 * len(rows)) or has_gutter(pieces)
     return rows, rotated, multicol
+
+
+def has_gutter(pieces):
+    """Taban çizgileri hizalanmayan iki sütun: satırlar yan yana gelmez ama sayfayı bir oluk böler.
+
+    Geniş parçaların bir öbeği oluğun tümüyle solunda, bir öbeği tümüyle sağında kalır, oluğu
+    kesen parça yok gibidir ve iki öbek dikeyde aynı aralığı paylaşır.
+    """
+    wide = [p for p in pieces if len("".join(s["text"] for s in p["spans"]).strip()) >= 12]
+    need = max(8, 0.3 * len(wide))
+    if len(wide) < 2 * need:
+        return False
+    size = statistics.median(p["size"] for p in wide)
+    for g in sorted({round(p["x0"]) for p in wide})[1:]:
+        right = [p for p in wide if p["x0"] >= g - 1]
+        left = [p for p in wide if p["x1"] <= g - 6]
+        if len(right) < need or len(left) < need or len(wide) - len(left) - len(right) > 0.05 * len(wide):
+            continue
+        shared = min(max(p["y1"] for p in left), max(p["y1"] for p in right)) \
+            - max(min(p["y0"] for p in left), min(p["y0"] for p in right))
+        if shared > 8 * size:
+            return True
+    return False
 
 
 def build_line(row, pageno, page_h):
@@ -185,7 +214,7 @@ def furniture_key(text):
     return re.sub(r"\d+", "#", re.sub(r"\s+", " ", text)).strip()
 
 
-def edge_blocks(lines, leading):
+def edge_blocks(lines, leading, body_size):
     """Sayfanın üst ve alt kuşağında, gövdeden boşlukla ayrılmış satır öbekleri."""
     rows = [ln for ln in lines if ln["text"]]
     need = 0.6 * leading if leading else 6
@@ -198,7 +227,12 @@ def edge_blocks(lines, leading):
             block.append(ln)
             nxt = seq[i + 1] if i + 1 < len(seq) else None
             gap = None if nxt is None else (max(nxt["y0"], ln["y0"]) - min(nxt["y1"], ln["y1"]))
-            if nxt is None or gap > need:
+            # Dar kenar boşluklu sayfada (tarayıcı çıktısı) üstbilgi gövdeye yapışıktır; onu
+            # gövdeden boşluk değil punto ayırır. Yalnız gövdeden küçük puntolu satır için
+            # geçerlidir: başlığının üstündeki iri bölüm numarası üstbilgi değildir, puntoları
+            # farklı iki satırlık üstbilgi de bölünmez.
+            glued = nxt is not None and abs(nxt["size"] - body_size) <= 0.4 and ln["size"] < body_size - 0.4
+            if nxt is None or gap > need or glued:
                 out += block
                 break
     return out
@@ -209,8 +243,8 @@ def find_furniture(pages, body, leading, keep_rx):
     npages = len(pages)
     seen = collections.defaultdict(list)
     for lines in pages:
-        for ln in edge_blocks(lines, leading):
-            if len(ln["text"]) < 120 and not any(rx.search(ln["text"]) for rx in keep_rx):
+        for ln in edge_blocks(lines, leading, body[0]):
+            if len(ln["text"]) < 200 and not any(rx.search(ln["text"]) for rx in keep_rx):
                 seen[furniture_key(ln["text"])].append(ln)
     drop, suspects = set(), collections.Counter()
     if npages < 3:
@@ -395,6 +429,8 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
                 if cur["level"]:
                     if opts["strip_colon"]:
                         text = text.rstrip(":").rstrip()
+                    if not opts["raw"]:     # sondaki '#' başlık kapanışı sayılmasın
+                        text = re.sub(r"(^|\s)(#+)$", r"\1\\\2", text)
                 elif not opts["raw"]:
                     text = protect_start(text)
                 blocks.append({"level": cur["level"], "li": cur["li"], "text": text, "page": cur["page"]})
@@ -435,8 +471,12 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
         omission = bool(OMISSION.match(ln["text"]))
         in_body = cur is not None and cur["level"] == 0 and prev is not None and not big_gap \
             and not ln["bullet"] and not omission and not cur.get("omission")
-        if level and in_body and continues(prev, ln):
-            level = 0                        # paragraf ortasındaki kalın satır başlık değildir
+        if level and in_body and continues(prev, ln) \
+                and (abs(ln["size"] - body[0]) <= 0.4 or prev["page"] == ln["page"]):
+            # Paragrafı sürdüren başlık stilindeki satır başlık değildir. Sayfa başındaki büyük
+            # puntolu satır bunun dışındadır: önceki sayfanın dolu biten son satırını sürdürüyor
+            # gibi görünür ama başlıktır.
+            level = 0
         new = cur is None or ln["bullet"] or level != cur["level"] or big_gap or omission \
             or cur.get("omission")
         if not new and level == 0:
@@ -517,15 +557,21 @@ def write_split(blocks, split_level, outdir, title, source, page_markers):
                 chunks.pop()      # yalnız üst başlıktan oluşan parça: alt başlığın dosyasına taşınır
             parents = [trail[l] for l in sorted(trail) if l < b["level"]]
             name = "-".join(f"{counters[l]:02d}" for l in range(1, split_level + 1)) + "-" + slugify(b["text"])
-            chunks.append({"name": name, "title": b["text"], "level": b["level"], "blocks": parents + [b]})
+            chunks.append({"name": name, "title": b["text"], "level": b["level"], "blocks": parents + [b],
+                           "head": b})
         elif not chunks:
             chunks.append({"name": "00-giris", "title": "Giriş", "level": 1, "blocks": [b]})
         else:
             chunks[-1]["blocks"].append(b)
-    index = [f"# {title}", "", f"Kaynak: `{source}`", ""]
+    index, listed = [f"# {title}", "", f"Kaynak: `{source}`", ""], set()
     for c in chunks:
         with open(os.path.join(parts_dir, c["name"] + ".md"), "w", encoding="utf-8") as f:
             f.write(join_blocks(c["blocks"], page_markers))
+        for b in c["blocks"]:       # kendi dosyası olmayan üst başlık: bağlantısız satır
+            if b["level"] and b["level"] < c["level"] and id(b) not in listed:
+                listed.add(id(b))
+                index.append(f"{'  ' * (b['level'] - 1)}- {b['text']}")
+        listed.add(id(c.get("head")))
         sub = sum(1 for b in c["blocks"] if b["level"] > split_level)
         note = f" — {sub} alt başlık" if sub else ""
         index.append(f"{'  ' * (c['level'] - 1)}- [{c['title']}](bolumler/{c['name']}.md){note}")
@@ -641,12 +687,12 @@ def cmd_probe(args):
     print(f"Metin        : sayfa başına ortanca {int(statistics.median(chars[p] for p in range(st['first'], st['last'] + 1)))} karakter; "
           f"yalnız görselden oluşan sayfa: {len(st['imageonly'])}/{span}")
     print(f"Yer imi      : {len(toc)}" + (f" (ilki s. {toc[0][2]}: {toc[0][1][:50]})" if toc else ""))
-    print(f"İçindekiler  : " + (f"s. {page_list(toc_pages)} — {sum(d['k'] == 'icindekiler' for d in drops)} satır atılacak"
+    print("İçindekiler  : " + (f"s. {page_list(toc_pages)} — {sum(d['k'] == 'icindekiler' for d in drops)} satır atılacak"
                                if toc_pages else "bulunamadı"))
-    print(f"Üst/altbilgi (atılacak): " + (dropped_summary(drops, ("kenar", "drop")) or "yok")
+    print("Üst/altbilgi (atılacak): " + (dropped_summary(drops, ("kenar", "drop")) or "yok")
           + (" [3 sayfadan kısa belge: yalnız sayfa numarası aranır]" if span < 3 else ""))
     if st["suspects"]:
-        print(f"Üst/altbilgi (şüpheli, ATILMADI): " + "; ".join(f"{k!r}×{n}" for k, n in st["suspects"].most_common(6)))
+        print("Üst/altbilgi (şüpheli, ATILMADI): " + "; ".join(f"{k!r}×{n}" for k, n in st["suspects"].most_common(6)))
     print(f"Gövde stili  : {fmt_key(st['body'])}")
     print("Başlık adayları (stil → düzey | satır sayısı | ilk örnek):")
     for key in sorted(st["stats"], key=lambda k: (-k[0], not k[1])):
@@ -720,6 +766,7 @@ def cmd_convert(args):
               "counts": {"headings": {str(k): v for k, v in sorted(levels.items()) if k},
                          "paragraphs": levels[0], "list_items": sum(b["li"] for b in blocks),
                          "bookmarks": len(st["toc"])},
+              "block_kinds": "".join("h" if b["level"] else "l" if b["li"] else "p" for b in blocks),
               "dropped": drops}
     with open(os.path.join(args.outdir, base + ".rapor.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False)
@@ -727,7 +774,7 @@ def cmd_convert(args):
     by_kind = collections.Counter(d["k"] for d in drops)
     print(f"Yazıldı      : {md_path} ({size / 1e6:.1f} MB)")
     print(f"Sayfa aralığı: {st['first']}–{st['last']}")
-    print(f"Başlıklar    : " + (", ".join(f"h{k}: {v}" for k, v in sorted(levels.items()) if k) or "yok")
+    print("Başlıklar    : " + (", ".join(f"h{k}: {v}" for k, v in sorted(levels.items()) if k) or "yok")
           + f" | paragraf: {levels[0]} | liste maddesi: {report['counts']['list_items']}"
           + f" | aralıktaki yer imi: {len(st['toc'])}")
     print(f"Başlık eşlemi: {report['heading_map']} | paragraf kipi: {mode}")
@@ -755,35 +802,45 @@ def clean(text, ignore=""):
                    and unicodedata.category(ch) != "Cf")
 
 
-def md_plain(md, raw, foreign):
+def md_plain(md, raw, foreign, kinds=""):
     if md.startswith("---\n") and "\n---\n" in md:
         md = md.split("\n---\n", 1)[1]
     md = re.sub(r"<!-- s\. \d+ -->", "", md)
+    if raw and kinds:
+        # Ham metinde kaçış yoktur: "# " ya da "- " ile başlayan gövde paragrafı başlıktan ve
+        # liste maddesinden ayırt edilemez. Önekler rapordaki blok türlerine göre soyulur.
+        lines = [ln for ln in md.split("\n") if ln.strip()]
+        if len(lines) == len(kinds):
+            cut = {"h": r"^#{1,6} ", "l": r"^- "}
+            return "\n".join(re.sub(cut[k], "", ln) if k in cut else ln for ln, k in zip(lines, kinds))
     md = re.sub(r"(?m)^#{1,6} ", "", md)
     md = re.sub(r"(?m)^- ", "", md)
     if raw:
         return md
     if foreign:                         # başka bir aracın Markdown'u: tablo ve '_' vurgusu da soyulur
         md = re.sub(r"(?m)^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$", "", md)
-        md = md.replace("|", " ").replace("<br>", " ")
+        md = re.sub(r"""(?i)</?(?:sup|sub|br|u|b|i|em|strong|span|mark)(?:\s+[\w:-]+(?:=(?:"[^"\n]*"|'[^'\n]*'|[^\s<>]+))?)*\s*/?>""",
+                    " ", md).replace("|", " ")
         md = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", md)
         md = re.sub(r"(?<![^\W_])_+|_+(?![^\W_])", "", md)
-    md = re.sub(r"(?<!\\)\*+", "", md)
+    # Yabancı Markdown '*' karakterini kaçışsız bırakır: yalnız metne bitişik olan vurgu işaretidir.
+    md = re.sub(r"(?<!\\)(?<!\s)\*+|(?<!\\)\*+(?!\s)" if foreign else r"(?<!\\)\*+", "", md)
     return re.sub(r"\\([\\*<`.)\-+#>_\[])", r"\1", md)
 
 
 def reference_pages(pdf, first, last, layout):
     """Sayfa sayfa başvuru metni: [(sayfa no, metin)]."""
     if shutil.which("pdftotext"):
-        cmd = ["pdftotext", "-f", str(first), "-l", str(last)] + ([] if layout else ["-raw"]) + [pdf, "-"]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = ["pdftotext", "-enc", "UTF-8", "-f", str(first), "-l", str(last)] \
+            + ([] if layout else ["-raw"]) + [pdf, "-"]
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             die(f"pdftotext başarısız: {res.stderr.strip()[:200]}")
         texts = res.stdout.split("\f")
         engine = "pdftotext" + ("" if layout else " -raw")
     else:
         doc = pymupdf.open(pdf)
-        texts = [doc[p - 1].get_text("text") for p in range(first, last + 1)]
+        texts = [doc[p - 1].get_text("text", sort=layout) for p in range(first, last + 1)]
         engine = "pymupdf (pdftotext yok; daha az bağımsız)"
     texts = (texts + [""] * (last - first + 1))[:last - first + 1]
     return list(zip(range(first, last + 1), texts)), engine
@@ -845,11 +902,15 @@ def compare(pages, dropped_by_page, b, ignore, dehyph):
 def cmd_verify(args):
     if not os.path.isfile(args.md):
         die(f"dosya bulunamadı: {args.md}")
-    md = open(args.md, encoding="utf-8").read()
+    with open(args.md, encoding="utf-8") as f:
+        md = f.read()
     doc = open_pdf(args.pdf)
     report_path = os.path.splitext(args.md)[0] + ".rapor.json"
     foreign = not os.path.exists(report_path)
-    report = {} if foreign else json.load(open(report_path, encoding="utf-8"))
+    report = {}
+    if not foreign:
+        with open(report_path, encoding="utf-8") as f:
+            report = json.load(f)
     if foreign:
         print(f"Not: {os.path.basename(report_path)} yok; dosya bu betiğin ana çıktısı değil. Tüm PDF ile "
               "karşılaştırılıyor, üst/altbilgiler fark olarak görünür.", file=sys.stderr)
@@ -859,7 +920,7 @@ def cmd_verify(args):
     by_page = collections.defaultdict(list)
     for d in dropped:
         by_page[d["p"]].append(d)
-    b = clean(md_plain(md, report.get("raw_text", False), foreign), ignore)
+    b = clean(md_plain(md, report.get("raw_text", False), foreign, report.get("block_kinds", "")), ignore)
     best = None
     for layout in (False, True):        # içerik akışı sırası, sonra okuma sırası; iyi olan geçerli
         pages, engine = reference_pages(args.pdf, first, last, layout)
@@ -867,7 +928,7 @@ def cmd_verify(args):
         res["engine"] = engine
         if best is None or res["total"] < best["total"]:
             best = res
-        if best["total"] == 0 or not engine.startswith("pdftotext"):
+        if best["total"] == 0:
             break
     r = best
     if r["a"] == 0:
@@ -890,9 +951,13 @@ def cmd_verify(args):
     print(f"PDF'te olup MD'de olmayan : {len(r['missing'])} yer, {miss_chars} karakter")
     print(f"MD'de olup PDF'te olmayan : {len(r['extra'])} yer, {extra_chars} karakter")
     print(f"Tek karakter farkı        : {r['subs']}" + (f" | birleştirilen heceleme tiresi: {r['joined']}" if r["joined"] else ""))
-    for label, items in (("EKSİK", r["missing"]), ("FAZLA", r["extra"])):
+    # Aynı metin hem EKSİK hem FAZLA ise yitmemiş, yer değiştirmiştir (ör. başka yazı tipiyle
+    # basılmış ₺ simgesini başvuru metni satır sonuna atar, Markdown görsel sırada tutar).
+    for label, items, other in (("EKSİK", r["missing"], r["extra"]), ("FAZLA", r["extra"], r["missing"])):
+        twins = collections.Counter(t for t, _ in other)
         for text, ctx in sorted(items, key=lambda t: -len(t[0]))[:args.show]:
-            print(f"  {label} [{len(text)}] …{ctx[-30:]}▶{text[:90]}{'…' if len(text) > 90 else ''}")
+            print(f"  {label} [{len(text)}] …{ctx[-30:]}▶{text[:90]}{'…' if len(text) > 90 else ''}"
+                  + (" (yer değiştirmiş)" if twins[text] else ""))
     ratio = r["total"] / max(1, r["a"])
     if r["total"] == 0:
         verdict = "TAM EŞLEŞME"
@@ -941,6 +1006,9 @@ def main():
     v.add_argument("--ignore", help="karşılaştırmada yok sayılacak karakterler")
     v.add_argument("--show", type=int, default=8, help="tür başına gösterilecek en büyük fark sayısı")
     v.set_defaults(fn=cmd_verify)
+    for stream in (sys.stdout, sys.stderr):     # Windows konsolu ve yönlendirilmiş çıktı için
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = ap.parse_args()
     args.fn(args)
 

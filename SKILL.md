@@ -31,7 +31,7 @@ Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır
 |---|---|
 | (Sonuç `UYGUN`) | 3. adım. Küçük harfli uyarılar (birkaç sayfada yan yana blok, görsel, döndürülmüş metin) kayıp bildirir: o sayfaları 5. adımda gözle denetle ve teslimde söyle. |
 | `TARANMIŞ`, `KISMEN TARANMIŞ` | Marker ile dönüştür: `uvx --python 3.12 --from marker-pdf marker_single girdi.pdf --output_dir cikti`. İlk çalıştırmada birkaç GB model indirir; kullanıcıdan onay al. OCR'li çıktı `verify` ile denetlenemez (karşılaştırılacak metin katmanı yok): birkaç sayfayı PDF görüntüsüyle gözle karşılaştır ve kullanıcıya OCR hatası olabileceğini söyle. |
-| `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --with pymupdf4llm python -c "import pymupdf4llm,sys; open(sys.argv[2],'w').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf`. Bu yolda üst/altbilgiler EKSİK olarak listelenir; zararsızdır. |
+| `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --no-project --with pymupdf4llm python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf`. Bu yolda rapor dosyası olmadığından çıktı PDF'in tamamıyla karşılaştırılır; aracın attığı ya da yeniden biçimlediği kısımlar (üst/altbilgi, tablo çizgileri) fark olarak görünebilir, zararsızdır. |
 | `BOŞ` | Belgede metin de görsel de yok; kullanıcıya bildir. |
 
 ## 3. Dönüştür
@@ -64,6 +64,7 @@ Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar at
 
 - "Bilerek atılan, karşılaştırma dışı" satırını oku: orada sayılan üst/altbilgi ve `--drop` kalemleri gerçekten atılması gereken satırlar mı? Atılan satırlar fark olarak görünmez; bu satır tek denetim noktasıdır.
 - Zararsız fark: yumuşak tirenin `-` olarak görünmesi, madde imi karakterleri.
+- `(yer değiştirmiş)` işaretli fark: aynı metin iki tarafta da var, yeri farklı. Birkaç karakterlikse (başka yazı tipiyle basılmış `₺`, Romen rakamı) zararsızdır: Markdown görsel sırayı izler, başvuru metni simgeyi satır sonuna atar. Bir yerini Markdown'da okuyup doğrula.
 - `SIRA FARKI` ya da iç içe geçmiş bloklar: belge çok sütunludur; 2. adımdaki `ÇOK SÜTUN` yoluna geç.
 - `BAŞARISIZ`: nedeni bulunmadan teslim edilmez.
 
