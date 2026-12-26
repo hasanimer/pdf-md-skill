@@ -185,14 +185,14 @@ def test_form_letters_missing_in_the_field_font(tmp):
         assert sorted(got) == sorted(["Taraf:", last] + values[:2]) and again == got, (need, got, again)
 
 
-def form_pdf(tmp, field, listed=True, extra=()):
-    """Tek alanlı form: alanın sözlüğü olduğu gibi yazılır. 7. nesneden sonrası extra'dır."""
+def form_pdf(tmp, field, listed=True, extra=(), form=""):
+    """Tek alanlı form: alanın sözlüğü olduğu gibi yazılır. 7. nesneden sonrası extra'dır. form: AcroForm'a eklenenler."""
     box = "" if "/Rect" in field else "/Rect[200 700 400 722]"
     path = raw_pdf(os.path.join(tmp, "form.pdf"), "BT /F1 11 Tf 72 640 Td (Adres:) Tj ET", HELV,
                    [f"<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/T(a)/DA(/Helv 18 Tf 0 g){box}{field}>>", *extra])
     with open(path, encoding="latin-1") as f:
         text = f.read()
-    form = f"/AcroForm<</Fields[{'6 0 R' if listed else ''}]/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv 5 0 R>>>>>>"
+    form = f"/AcroForm<<{form}/Fields[{'6 0 R' if listed else ''}]/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv 5 0 R>>>>>>"
     text = text.replace("/Type/Catalog", "/Type/Catalog" + form).replace("/Contents 4 0 R", "/Contents 4 0 R/Annots[6 0 R]")
     with open(path, "w", encoding="latin-1") as f:      # kaydıran ekten sonra xref'i PDFium yeniden kurar
         f.write(text)
@@ -241,6 +241,19 @@ def test_form_value_is_written_once_and_only_if_visible(tmp):
               shape("BT /Helv 11 Tf 2 6 Td (Ankara Asliye) Tj ET", "/Font<</Helv 5 0 R>>")]
     assert form_pdf(tmp, "/FT/Tx/V(Ankara Asliye)/AP<</N 7 0 R>>", extra=nested) == [("Ankara Asliye", 11)]
     assert form_pdf(tmp, "/FT/Tx/V(gizli kod 991)/Rect[300 500 300 500]") == []
+
+
+def test_stale_or_unseen_form_appearance(tmp):
+    """Ekranda gösterilmeyen alanın ve boşaltılmış alanın dosyada kalmış eski görünümü okunmaz."""
+    old = ["<</Type/XObject/Subtype/Form/BBox[0 0 200 22]/Resources<</Font<</Helv 5 0 R>>>>/Length 35>>\n"
+           "stream\nBT /Helv 11 Tf 2 6 Td (ESKI) Tj ET  \nendstream"]
+    field = "/FT/Tx/V(%s)/AP<</N 7 0 R>>"
+    assert form_pdf(tmp, field % "ESKI", extra=old) == [("ESKI", 11)]
+    for flags in (2, 32, 36):           # gizli, ekranda gösterme, ekranda gösterme + yazdır
+        assert form_pdf(tmp, field % "ESKI" + f"/F {flags}", extra=old) == [], flags
+    stale = "/NeedAppearances true"
+    assert form_pdf(tmp, field % "", extra=old, form=stale) == []
+    assert [t for t, _ in form_pdf(tmp, field % "YENI", extra=old, form=stale)] == ["YENI"]
 
 
 def test_space_at_line_end(tmp):
@@ -309,6 +322,20 @@ def test_cropped_page(tmp):
         assert not doc.save_visible(os.path.join(tmp, "gereksiz.pdf"))
 
 
+def test_visible_copy_of_an_inherited_box(tmp):
+    """Kutular sayfa ağacında yazılıysa ve kesim alanı Letter'sa (PDFium'un varsayılanı) da görünen kopya çıkarılır."""
+    def inherit(doc):
+        page = doc[0]
+        tree = int(doc.xref_get_key(page.xref, "Parent")[1].split()[0])
+        for key, box in (("MediaBox", "[0 0 720 920]"), ("CropBox", "[0 0 612 792]")):
+            doc.xref_set_key(tree, key, box)
+        doc.update_object(page.xref, re.sub(r"/(MediaBox|CropBox) ?\[[^]]*\]", "", doc.xref_object(page.xref)))
+    copy = os.path.join(tmp, "kopya.pdf")
+    with pdfmotor.Document(drawn(tmp, lambda page: page.insert_text((72, 20), "kesilecek"), finish=inherit)) as doc:
+        assert doc.save_visible(copy)
+    assert tuple(pymupdf.open(copy)[0].mediabox) == (0, 0, 612, 792), pymupdf.open(copy)[0].mediabox
+
+
 def test_grids(tmp):
     """Çizgili tablo sayılır; tek çerçeve ya da altı çizili başlık tablo değildir."""
     def table(page):
@@ -320,6 +347,26 @@ def test_grids(tmp):
         page.draw_line((72, 90), (300, 90))
     assert first_page(drawn(tmp, table), grids=True).grids == 1
     assert first_page(drawn(tmp, frame), grids=True).grids == 0
+
+
+def test_grids_outside_the_crop(tmp):
+    """Kesim alanının dışında kalan tablo sayılmaz; kenarında kesilen tablonun görünen bölümü sayılır."""
+    def table(page):
+        for i in range(5):
+            page.draw_line((72, 100 + 20 * i), (400, 100 + 20 * i))
+            page.draw_line((72 + 82 * i, 100), (72 + 82 * i, 180))
+    for top, count in ((300, 0), (130, 1), (90, 1)):
+        path = drawn(tmp, table, finish=lambda doc: doc[0].set_cropbox(pymupdf.Rect(0, top, 595, 842)))
+        assert first_page(path, grids=True).grids == count, top
+
+
+def test_names_are_unique():
+    """Aynı adlı iki testten yalnız sonuncusu koşar."""
+    import ast, collections, glob
+    for path in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_*.py")):
+        with open(path, encoding="utf-8") as f:
+            names = collections.Counter(node.name for node in ast.parse(f.read()).body if isinstance(node, ast.FunctionDef))
+        assert not [n for n, count in names.items() if count > 1], (path, names.most_common(3))
 
 
 def test_bad_files(tmp):
@@ -428,13 +475,34 @@ def test_reading_order_is_not_dragged_along():
     assert not r["diffs"] and not r["moved"], (r["diffs"], r["moved"])
 
 
+def test_added_minus_is_not_a_line_end_hyphen():
+    """Tutarın önüne eklenen eksi, aynı sözlerin başka yerde eksiyle geçmesine bakılarak hoş görülmez."""
+    ref = ["Toplam bedel -100 TL olarak yazildi.", "Toplam bedel 100 TL olarak yazildi."]
+    pages = [[(1, "\n".join(ref))], [(1, "\n".join(ref))]]
+    good = "\n".join(ref)
+    assert not karsilastir.compare(pages, {}, karsilastir.clean(good))["diffs"]
+    bad = karsilastir.compare(pages, {}, karsilastir.clean(good.replace("bedel 100", "bedel -100")))
+    assert [d["extra"] for d in bad["diffs"]] == ["-"], bad["diffs"]
+
+
+def test_line_end_hyphen_is_forgiven_once_per_line_end():
+    """Okuma sırası kipinde silinen satır sonu tiresi fark değildir; başka bir yere eklenen aynısı farktır."""
+    raw = ["Taraflarin satis sozlesme-", "si gecerlidir.", "Ayrica satis sozlesmesi feshedildi."]
+    layout = ["Taraflarin satis sozlesmesi gecerlidir.", "Ayrica satis sozlesmesi feshedildi."]
+    pages = [[(1, "\n".join(raw))], [(1, "\n".join(layout))]]
+    good = "Taraflarin satis sozlesme-si gecerlidir. Ayrica satis sozlesmesi feshedildi."
+    assert not karsilastir.compare(pages, {}, karsilastir.clean(good))["diffs"]
+    bad = karsilastir.compare(pages, {}, karsilastir.clean(good.replace("sozlesmesi", "sozlesme-si")))
+    assert bad["diffs"], bad
+
+
 def test_header_printed_twice_after_a_short_page_end():
     """Önceki sayfa kısa bir satırla ("IV") bitse de iki kez basılmış üstbilginin kopyası başvurudan çıkar."""
     head = "KARAR DERGİSİ 2015-2020"
     line = {"t": head, "k": "kenar", "top": True}
     pages = [(1, "\n".join([head] + LINES[:20] + ["IV"])), (2, "\n".join([head, head])),
              (3, "\n".join([head] + LINES[20:60]))]
-    dropped = {1: [line, {**line, "k": "cift", "top": False}], 2: [line], 3: [line]}
+    dropped = {1: [line], 2: [line, {**line, "k": "cift", "top": False}], 3: [line]}
     md = "\n".join(LINES[:20] + ["IV"] + LINES[20:60])
     r = karsilastir.compare([pages], dropped, karsilastir.clean(md))
     assert not r["diffs"], r["diffs"]

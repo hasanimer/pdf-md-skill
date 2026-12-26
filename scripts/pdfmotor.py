@@ -198,6 +198,9 @@ class Document:
         values, turn = self._values.setdefault(number, []), page.get_rotation() // 90 % 4
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
+            flags = c.FPDFAnnot_GetFlags(note)
+            if flags & c.FPDF_ANNOT_FLAG_NOVIEW:        # Flatten yalnız "gizli" işaretine bakar, "ekranda gösterme"yi katardı
+                c.FPDFAnnot_SetFlags(note, flags | c.FPDF_ANNOT_FLAG_HIDDEN)
             kinds.add(c.FPDFAnnot_GetSubtype(note))
             values += self._value(note, i, turn) if self._form else []
             c.FPDFPage_CloseAnnot(note)
@@ -255,7 +258,7 @@ class Document:
         rows = [_string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, k, *to)) for k in options] \
             or _string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines()
         rows = [row for row in rows if row.strip()]
-        if rows and drawn:
+        if drawn:                       # eskimiş görünüm; alan boşaltılmışsa da eski değer sayfaya girmez
             c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
         step = high / max(1, len(rows))
         size = min(points, 1.2 * step) or max(4, min(10, 0.7 * step))
@@ -289,7 +292,8 @@ class Document:
 
     @_guarded
     def save_visible(self, path):
-        """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner."""
+        """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner.
+        Kutusu sayfada değil sayfa ağacında yazılı belgenin kesilip kesilmediği bilinemez, onun da kopyası yazılır."""
         cropped, copy = False, pdfium.PdfDocument(self._path)       # okunan sayfalar bellekte değişmiştir
         try:
             for index in range(len(copy)):
@@ -297,8 +301,9 @@ class Document:
                     page = copy[index]
                 except pdfium.PdfiumError:
                     continue
-                box = page.get_bbox()
-                if any(abs(a - b) > 0.5 for a, b in zip(box, page.get_mediabox())):
+                box, sheet = page.get_bbox(), [ctypes.c_float() for _ in range(4)]
+                known = c.FPDFPage_GetMediaBox(page.raw, *sheet)        # sayfa ağacından miras alınan kutuyu vermez
+                if not known or any(abs(a - b.value) > 0.5 for a, b in zip(box, sheet)):
                     page.set_mediabox(*box)
                     cropped = True
             if cropped:
@@ -593,10 +598,11 @@ def _count_grids(view, paths):
             if c.FPDFPathSegment_GetClose(seg) and start:
                 ends.append((point, start))
             for (ax, ay), (bx, by) in ends:
-                if abs(ay - by) < 1 and abs(ax - bx) > 8:
-                    lines.append((True, ay, min(ax, bx), max(ax, bx)))
-                elif abs(ax - bx) < 1 and abs(ay - by) > 8:
-                    lines.append((False, ax, min(ay, by), max(ay, by)))
+                level = abs(ay - by) < 1
+                at, low, high, long = (ay, *sorted((ax, bx)), view.width) if level else (ax, *sorted((ay, by)), view.height)
+                low, high = max(low, 0), min(high, long)        # kesim alanının dışı görünmez, orada kesişim aranmaz
+                if (level or abs(ax - bx) < 1) and high - low > 8:
+                    lines.append((level, at, low, high))
             prev = point
     across, down = [ln for ln in lines if ln[0]][:1500], [ln for ln in lines if not ln[0]][:1500]
     group = list(range(len(across) + len(down)))

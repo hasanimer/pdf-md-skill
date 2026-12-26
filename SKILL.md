@@ -48,13 +48,13 @@ Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `BOZUK SAYFA`, 
 uv run <skill>/scripts/pdf2md.py convert girdi.pdf <pdf-klasörü>/<pdf-adı>-md [seçenekler]
 ```
 
-Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` + `bolumler/` yazılır. Aynı adlı dosyaların üzerine yazar ve bu PDF'in önceki koşusundan kalan bölüm dosyalarını siler; klasördeki öteki dosyalara dokunmaz. Klasördeki `00-icindekiler.md` başka bir belgenin ise durur, o zaman başka klasör ver. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
+Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` + `bolumler/` yazılır. Yeni dosyalar eksiksiz yazılınca aynı adlı eskilerin yerine geçer ve bu PDF'in önceki koşusundan kalan bölüm dosyaları silinir; klasördeki öteki dosyalara dokunmaz. Klasördeki `00-icindekiler.md` başka bir belgenin ise durur, o zaman başka klasör ver. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
 
 | Seçenek | Ne zaman |
 |---|---|
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
-| `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (`<!-- s. N -->` ekler) |
+| `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (sayfanın başladığı yere, paragrafın içinde de olsa `<!-- s. N -->` ekler) |
 | `--dehyphenate` | Belge satır sonunda heceden bölüyorsa (`dava-` / `lının`). Varsayılan tireyi korur, çünkü `tehir-i` gibi gerçek tireler de satır sonuna düşer |
 | `--para-mode space\|margin\|gap` | Paragraflar yanlış birleşiyor ya da bölünüyorsa (5. adım) |
 | `--raw-text` | Çıktı yalnız makineye gidecekse: kaçış işareti ve `**kalın**` üretmez |
