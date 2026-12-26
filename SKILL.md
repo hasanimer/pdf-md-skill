@@ -11,16 +11,17 @@ Tek betik, üç alt komut (`probe`, `convert`, `verify`). `<skill>` bu SKILL.md'
 uv run <skill>/scripts/pdf2md.py probe girdi.pdf
 ```
 
-Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi atar. Yalnız **tek sütunlu, metin katmanlı** belgede doğru sonuç verir; uygunluğu `probe` söyler. Tüm seçenekler: `probe --help`, `convert --help`, `verify --help`.
+Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi ve sayfa numaralarını atar. Yalnız **tek sütunlu, metin katmanlı** belgede doğru sonuç verir; uygunluğu `probe` söyler. Tüm seçenekler: `probe --help`, `convert --help`, `verify --help`.
 
 ## 1. Yokla
 
 `probe` çıktısında şu satırlar karar verdirir:
 
-- **Sonuç** ve **Uyarılar** — Sonuç `UYGUN` değilse Uyarılar satırındaki büyük harfli sözcük 2. adımdaki yolu seçer.
+- **Sonuç** ve **Uyarılar** — önce bunlara bak. Sonuç `UYGUN` değilse Uyarılar satırındaki büyük harfli sözcük 2. adımdaki yolu seçer; aşağıdaki kararlara ancak bu betikle devam edeceksen gerek var.
 - **Başlık adayları** — her stilin (`16b` = 16 punto kalın) önerilen düzeyi ve ilk örnek satırı. Örnek gerçekten o düzeyde bir başlık mı? Kapak yazısı, imza bloğu ya da vurgu amaçlı kalın satır başlık sanılmışsa `--headings` ile düzelt (`22b=0` stili başlıktan çıkarır). `[yer imi]` işaretli düzeyler PDF'in kendi yer imlerinden gelir; onlara güven.
+- **Satırdan bulunan düzeyler** — aynı stildeki başlıkların düzeyi yer iminden, ondalık numaradan (`2.1.3`) ya da kanun düzeninden (kısım, bölüm) ayrıca düzeltilir. `--headings` ile düzey verdiğin stilde bu düzeltme yapılmaz; stil listesi yalnız yanlış olan stilleri içersin.
 - **Yer imi** — ilk yer iminin sayfası gövdenin başladığı yerdir; öncesi kapaksa `--start-page` ile atla. Kapak atılınca önerilen düzeyler kayar: `probe`u aynı `--start-page` ile yeniden çalıştır.
-- **Üst/altbilgi (atılacak)** — listede gövde ya da başlık satırı varsa `--keep '<regex>'` ile koru. **(şüpheli, ATILMADI)** listesinde gerçek bir üstbilgi varsa ya da hiç yakalanmamış bir altbilgi görüyorsan `--drop '<regex>'` ekle. `--drop` yalnız regex'in eşleştiği satırları atar.
+- **Üst/altbilgi (atılacak)** — listede gövde ya da başlık satırı varsa `--keep '<regex>'` ile koru. Karar künyesi (`E. 2019/7 K. 2020/9`), imza satırı ya da numaralı başlık her sayfanın başına veya sonuna düştüğü için üstbilgiye benzer; bunlar **(şüpheli, ATILMADI)** listesine düşer ve metinde kalır. O listede gerçek bir üstbilgi varsa ya da hiç yakalanmamış bir altbilgi görüyorsan `--drop '<regex>'` ekle. `--drop` yalnız regex'in eşleştiği satırları atar.
 - **İçindekiler** — noktalı içindekiler satırları atılır; yanlışsa (dizin, noktalı form) `--keep-toc`.
 
 `probe` de `--start-page`, `--end-page`, `--headings`, `--drop`, `--keep` alır; verdiğin kararları onunla dene. Bu adım üç karar yazıldığında biter: her başlık stilinin düzeyi, sayfa aralığı, üst/altbilgi listesindeki her kalemin doğruluğu.
@@ -29,9 +30,12 @@ Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır
 
 | Uyarılar satırında | Yol |
 |---|---|
-| (Sonuç `UYGUN`) | 3. adım. Küçük harfli uyarılar (birkaç sayfada yan yana blok, görsel, döndürülmüş metin) kayıp bildirir: o sayfaları 5. adımda gözle denetle ve teslimde söyle. |
-| `TARANMIŞ`, `KISMEN TARANMIŞ` | Marker ile dönüştür: `uvx --python 3.12 --from marker-pdf marker_single girdi.pdf --output_dir cikti`. İlk çalıştırmada birkaç GB model indirir; kullanıcıdan onay al. OCR'li çıktı `verify` ile denetlenemez (karşılaştırılacak metin katmanı yok): birkaç sayfayı PDF görüntüsüyle gözle karşılaştır ve kullanıcıya OCR hatası olabileceğini söyle. |
-| `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --no-project --with pymupdf4llm python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf`. Bu yolda rapor dosyası olmadığından çıktı PDF'in tamamıyla karşılaştırılır; aracın attığı ya da yeniden biçimlediği kısımlar (üst/altbilgi, tablo çizgileri) fark olarak görünebilir, zararsızdır. |
+| (Sonuç `UYGUN`) | 3. adım. Küçük harfli uyarılar (birkaç sayfada yan yana blok, görsel, döndürülmüş metin, az sayıda OCR'li ya da yalnız görsel sayfa) kayıp bildirir: o sayfaları 5. adımda gözle denetle ve teslimde söyle. |
+| `TARANMIŞ`, `KISMEN TARANMIŞ` | Marker ile dönüştür: `uvx --python 3.12 --from marker-pdf marker_single girdi.pdf --output_dir cikti`. İlk çalıştırmada birkaç GB model indirir; kullanıcıdan onay al. OCR'li çıktı `verify` ile denetlenemez (karşılaştırılacak metin katmanı yok): birkaç sayfayı PDF görüntüsüyle gözle karşılaştır ve kullanıcıya OCR hatası olabileceğini söyle. `KISMEN TARANMIŞ` belgede metinli sayfalar yeterliyse 3. adımla sürebilirsin; aktarılmayan sayfaların listesini teslimde ver. |
+| `OCR KATMANI` | Sayfalar taranmış, metni OCR'dan geliyor. Üç sayfayı PDF görüntüsüyle karşılaştır. Metin düzgünse 3. adım; `verify` OCR hatasını göremez, teslimde söyle. Bozuksa `TARANMIŞ` yolu. |
+| `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40`. Bu çıktıda `BAŞARISIZ` ya da `SIRA FARKI` beklenir: araç blokları başka sıraya koyar, üst/altbilgiyi atar, tabloyu yeniden biçimler. Hükme değil listeye bak. Her `EKSİK` ve `FAZLA` parçayı Markdown'da ara; gerçekten yok olan ya da iki kez yazılmış metin yoksa teslim et ve kalan farkları kullanıcıya say. |
+| `YANLIŞ KODLAMA` | Metin katmanında `ı`, `ş`, `ğ` yerine `ý`, `þ`, `ð` var. 3. adımla dönüştür, `verify`ı çalıştır, **ondan sonra** Markdown'da bu altı harfi değiştir (`ý→ı þ→ş ð→ğ Ý→İ Þ→Ş Ð→Ğ`) ve teslimde söyle. |
+| `HASARLI` | Dosyanın sonu eksik. Kullanıcıdan dosyayı yeniden indirmesini iste. |
 | `BOŞ` | Belgede metin de görsel de yok; kullanıcıya bildir. |
 
 ## 3. Dönüştür
@@ -40,7 +44,7 @@ Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır
 uv run <skill>/scripts/pdf2md.py convert girdi.pdf <pdf-klasörü>/<pdf-adı>-md [seçenekler]
 ```
 
-Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` + `bolumler/` yazılır; aynı adlı dosyaların üzerine yazar. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
+Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` + `bolumler/` yazılır. Aynı adlı dosyaların üzerine yazar ve bu PDF'in önceki koşusundan kalan bölüm dosyalarını siler; klasördeki öteki dosyalara dokunmaz. Klasördeki `00-icindekiler.md` başka bir belgenin ise durur, o zaman başka klasör ver. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
 
 | Seçenek | Ne zaman |
 |---|---|
@@ -60,11 +64,13 @@ Bu adım iki denetim tuttuğunda biter: "Başlık eşlemi" satırı 1. adımdaki
 uv run <skill>/scripts/pdf2md.py verify <çıktı>/<ad>.md girdi.pdf
 ```
 
-Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. Bu adım `TAM EŞLEŞME` ile ya da `KABUL EDİLEBİLİR` sonucunda `--show`u fark sayısına çıkarıp listelenen **her** farkı açıkladığında biter.
+Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. Bu adım `TAM EŞLEŞME` ile ya da `KABUL EDİLEBİLİR` sonucunda `--show`u fark sayısına çıkarıp listelenen **her** farkı ve her `UYARI` satırını açıkladığında biter.
 
-- "Bilerek atılan, karşılaştırma dışı" satırını oku: orada sayılan üst/altbilgi ve `--drop` kalemleri gerçekten atılması gereken satırlar mı? Atılan satırlar fark olarak görünmez; bu satır tek denetim noktasıdır.
-- Zararsız fark: yumuşak tirenin `-` olarak görünmesi, madde imi karakterleri.
-- `(yer değiştirmiş)` işaretli fark: aynı metin iki tarafta da var, yeri farklı. Birkaç karakterlikse (başka yazı tipiyle basılmış `₺`, Romen rakamı) zararsızdır: Markdown görsel sırayı izler, başvuru metni simgeyi satır sonuna atar. Bir yerini Markdown'da okuyup doğrula.
+- "Bilerek atılan, karşılaştırma dışı" satırlarını oku: orada sayılan üst/altbilgi ve `--drop` kalemleri gerçekten atılması gereken satırlar mı? Atılan satırlar fark olarak görünmez; bu liste tek denetim noktasıdır. Rakamı değişen kalıbın yanında gerçek iki örnek ve sayfası yazar.
+- `EKSİK` PDF'te olup Markdown'da olmayan, `FAZLA` Markdown'da olup PDF'te olmayan metindir; ikisi yan yanaysa biri ötekinin yerine geçmiştir. ▶ işaretinden önceki metin farkın yeridir. Rakam farkını (tarih, tutar, madde no) her zaman PDF'in o sayfasından denetle.
+- `YERİ FARKLI`: aynı metin iki tarafta da var, sırası değişik. Tablo hücresi, formül ve satıra sonradan basılmış simgede olağandır. Birini Markdown'da okuyup doğrula.
+- Zararsız fark: madde imi ve onay işareti (`✓`), pdftotext'in böldüğü ya da birleştirdiği noktalama.
+- `UYARI … içindekiler sanılıp atılan … satır gövdede geçmiyor`: atılan liste gerçekten içindekiler tablosuysa zararsız; ek listesi, tarife ya da dizinse `--keep-toc` ile yeniden dönüştür.
 - `SIRA FARKI` ya da iç içe geçmiş bloklar: belge çok sütunludur; 2. adımdaki `ÇOK SÜTUN` yoluna geç.
 - `BAŞARISIZ`: nedeni bulunmadan teslim edilmez.
 
@@ -74,6 +80,7 @@ Paragraf sınırları, başlık düzeyleri ve sözcük arası boşluklar sezgise
 
 - Cümle ortasında biten ya da küçük harfle başlayan paragraf (fazla bölünme): kip `margin` ya da `space` ise `gap`, `gap` ise `margin` dene.
 - Birkaç paragrafın tek blokta birleşmesi: öbür kipleri dene.
+- Cümle ortasına girmiş dipnot: beklenen davranıştır (dipnot sayfasındaki yerinde kalır), düzeltme gerekmez.
 - Başlık olmuş gövde satırı ya da gövdede kalmış başlık: `--headings`.
 - Yapışık sözcükler ya da tek sözcüklük paragraflar: betik hatasıdır, kullanıcıya bildir.
 

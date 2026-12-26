@@ -1,0 +1,225 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pymupdf>=1.24.3,<2", "pypdfium2>=5,<6"]
+# ///
+"""Metin çıkarma motorunun (pdfmotor) ve karşılaştırmanın (karsilastir) testleri.
+
+Çalıştırma: uv run tests/test_motor.py
+PyMuPDF yalnız örnek PDF'leri çizmek içindir; motor onu kullanmaz.
+"""
+import os, sys, tempfile, traceback
+
+import pymupdf
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+import karsilastir                                                                              # noqa: E402
+import pdfmotor                                                                                 # noqa: E402
+
+
+def raw_pdf(path, content, font, extra=()):
+    """Tek sayfalık PDF'i nesne nesne yazar: yazı tipi sözlüğü ve içerik akışı olduğu gibi."""
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+               "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+               f"<</Length {len(content)}>>\nstream\n{content}\nendstream", font, *extra]
+    out, offsets = "%PDF-1.4\n", []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{body}\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    out += f"trailer<</Size {len(objects) + 1}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
+    with open(path, "w", encoding="latin-1") as f:
+        f.write(out)
+    return path
+
+
+def drawn(tmp, draw, pages=1, finish=None):
+    doc = pymupdf.open()
+    for _ in range(pages):
+        draw(doc.new_page(width=595, height=842))
+    if finish:
+        finish(doc)
+    path = os.path.join(tmp, "cizim.pdf")
+    doc.save(path)
+    return path
+
+
+def first_page(path, **options):
+    with pdfmotor.Document(path) as doc:
+        return doc.page(1, **options)
+
+
+def texts(page):
+    return ["".join(s["text"] for s in p["spans"]) for p in page.pieces]
+
+
+def test_turkish_letters_of_missing_font(tmp):
+    """Gömülü olmayan yazı tipinde genişliği sıfır verilmiş İ, ş, ğ kaybolmaz ve yerinde kalır."""
+    widths = " ".join("0" if code in (208, 221, 222, 240, 253, 254) else "500" for code in range(32, 256))
+    font = ("<</Type/Font/Subtype/TrueType/BaseFont/TimesNewRoman/FirstChar 32/LastChar 255/Widths[" + widths + "]"
+            "/Encoding<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[208/Gbreve 221/Idotaccent/Scedilla "
+            "240/gbreve 253/dotlessi/scedilla]>>/FontDescriptor 6 0 R>>")
+    descriptor = ("<</Type/FontDescriptor/FontName/TimesNewRoman/Flags 34/FontBBox[-568 -307 2000 1007]/ItalicAngle 0"
+                  "/Ascent 891/Descent -216/CapHeight 662/StemV 80>>")
+    # her harf ayrı metin nesnesi: PDFium genişliği sıfır olan nesneyi metin sayfasına almaz
+    word, content, x = "\xddtira\xf0 kabul edilmi\xfe", "", 72
+    for ch in word:
+        content += f"BT /F1 12 Tf {x} 700 Td ({ch}) Tj ET\n"
+        x += 6
+    page = first_page(raw_pdf(os.path.join(tmp, "eksik.pdf"), content, font, [descriptor]))
+    assert "".join(texts(page)).replace(" ", "") == "İtirağkabuledilmiş", texts(page)
+
+
+def test_space_at_line_end(tmp):
+    """Satır sonundaki boşluk (Word'de paragrafın sürdüğünü gösterir) korunur; olmayan boşluk eklenmez."""
+    def draw(page):
+        page.insert_text((72, 100), "satir suruyor ")
+        page.insert_text((72, 114), "satir bitti.")
+        page.insert_text((72, 128), "yeni satir")
+    assert texts(first_page(drawn(tmp, draw))) == ["satir suruyor ", "satir bitti.", "yeni satir"]
+
+
+def test_hyphens(tmp):
+    """Satır sonu tiresi tire, yumuşak tire (U+00AD) yumuşak tire olarak kalır."""
+    def draw(page):
+        writer, font = pymupdf.TextWriter(page.rect), pymupdf.Font("helv")
+        for i, text in enumerate(("bilgi-", "belge yönet\xad", "mel iki-üç")):
+            writer.append((72, 100 + 14 * i), text, font=font, fontsize=11)
+        writer.write_text(page)
+    got = texts(first_page(drawn(tmp, draw)))
+    assert got[0] == "bilgi-" and got[1] == "belge yönet\xad" and got[2] == "mel iki-üç", got
+
+
+def test_style_names():
+    """Kalın ve italik, yazı tipinin adından okunur."""
+    bold = ["Arial-BoldMT", "Roboto-Black", "TimesNewRomanPS-BoldItalicMT", "CMBX12", "Calibri,Bold", "SFBX1095"]
+    plain = ["ArialMT", "TimesNewRomanPSMT", "CMR10", "Garamond", "Cambria", "MediumSerifau"]
+    assert all(pdfmotor.BOLD_NAME.search(n) for n in bold), [n for n in bold if not pdfmotor.BOLD_NAME.search(n)]
+    assert not any(pdfmotor.BOLD_NAME.search(n) for n in plain), [n for n in plain if pdfmotor.BOLD_NAME.search(n)]
+    assert all(pdfmotor.ITAL_NAME.search(n) for n in ("Arial-ItalicMT", "Helvetica-Oblique", "Yazi-Eğik"))
+
+
+def test_styles_and_gaps(tmp):
+    """Kalın bölüm ayrı span olur; geniş boşluk yeni parça başlatır."""
+    def draw(page):
+        page.insert_text((72, 100), "duz ")
+        page.insert_text((72 + pymupdf.get_text_length("duz ", fontsize=11), 100), "kalin", fontname="hebo")
+        page.insert_text((300, 100), "uzakta")
+    page = first_page(drawn(tmp, draw))
+    assert texts(page) == ["duz kalin", "uzakta"], texts(page)
+    assert [s["bold"] for s in page.pieces[0]["spans"]] == [False, True]
+
+
+def test_rotation(tmp):
+    """Döndürülmüş sayfa göründüğü gibi okunur; yatay sayfadaki dikey yazı ayrı tutulur."""
+    def draw(page):
+        page.insert_text((72, 100), "ilk satir")
+        page.insert_text((72, 120), "ikinci satir")
+        page.insert_text((30, 400), "dikey not", rotate=90)
+    page = first_page(drawn(tmp, draw))
+    assert texts(page) == ["ilk satir", "ikinci satir"] and page.rotated == ["dikey not"], (texts(page), page.rotated)
+    page = first_page(drawn(tmp, draw, finish=lambda doc: doc[0].set_rotation(90)))
+    assert (page.width, page.height) == (842, 595) and "dikey not" in "".join(texts(page)), texts(page)
+
+
+def test_cropped_page(tmp):
+    """Kesim alanının dışındaki yazı alınmaz; kesim alanı sayfa ağacından miras kalsa da."""
+    def draw(page):
+        page.insert_text((72, 20), "kesilecek")
+        page.insert_text((72, 100), "kalacak")
+    path = drawn(tmp, draw, finish=lambda doc: doc[0].set_cropbox(pymupdf.Rect(20, 40, 575, 800)))
+    page = first_page(path)
+    assert texts(page) == ["kalacak"] and round(page.height) == 760, (texts(page), page.height)
+    copy = os.path.join(tmp, "kopya.pdf")
+    with pdfmotor.Document(path) as doc:
+        assert doc.save_visible(copy)
+    assert tuple(pymupdf.open(copy)[0].mediabox)[2:] == (575, 802)
+    with pdfmotor.Document(drawn(tmp, draw)) as doc:
+        assert not doc.save_visible(os.path.join(tmp, "gereksiz.pdf"))
+
+
+def test_grids(tmp):
+    """Çizgili tablo sayılır; tek çerçeve ya da altı çizili başlık tablo değildir."""
+    def table(page):
+        for i in range(5):
+            page.draw_line((72, 100 + 20 * i), (400, 100 + 20 * i))
+            page.draw_line((72 + 82 * i, 100), (72 + 82 * i, 180))
+    def frame(page):
+        page.draw_rect(pymupdf.Rect(60, 60, 500, 700))
+        page.draw_line((72, 90), (300, 90))
+    assert first_page(drawn(tmp, table), grids=True).grids == 1
+    assert first_page(drawn(tmp, frame), grids=True).grids == 0
+
+
+def test_bad_files(tmp):
+    """Bozuk dosya PdfError verir; sonu eksik dosya işaretlenir."""
+    path = os.path.join(tmp, "bozuk.pdf")
+    with open(path, "wb") as f:
+        f.write(b"pdf degil")
+    try:
+        pdfmotor.Document(path)
+        raise AssertionError("hata bekleniyordu")
+    except pdfmotor.PdfError as exc:
+        assert exc.reason == "broken"
+    good = drawn(tmp, lambda page: page.insert_text((72, 100), "metin"))
+    with pdfmotor.Document(good) as doc:
+        assert not doc.truncated
+
+
+# ---- karşılaştırma ------------------------------------------------------------------------------------------
+
+LINES = [f"{n}. satırda anlatılan olay {n * 37 % 101} sayılı dosyada {n * n} lira olarak geçmektedir" for n in range(300)]
+
+
+def compared(reference, md, dropped=()):
+    by_page = {1: list(dropped)}
+    return karsilastir.compare([[(1, "\n".join(reference))]], by_page, karsilastir.clean(md))
+
+
+def test_compare_finds_exact_place():
+    assert not compared(LINES, "\n".join(LINES))["diffs"]
+    r = compared(LINES, "\n".join(LINES).replace("150. satırda anlatılan", "150. satırda anlatlan"))
+    assert [(d["miss"], d["extra"]) for d in r["diffs"]] == [("ı", "")], r["diffs"]
+    r = compared(LINES, "\n".join(LINES[:100] + LINES[250:]))       # 150 satır silinmiş: tek yer, doğru uzunluk
+    assert r["loss"] == len(karsilastir.clean("".join(LINES[100:250]))) and len(r["diffs"]) <= 2, r["loss"]
+
+
+def test_moved_text_is_not_loss():
+    """Yeri değişen parça kayıp sayılmaz; rakamı değişen sayı "yer değiştirme" sayılmaz."""
+    r = compared(LINES, "\n".join(LINES[:50] + LINES[51:55] + LINES[50:51] + LINES[55:]))
+    assert not r["diffs"] and r["moved"], r["diffs"]
+    r = compared(LINES + ["borç 1234 liradır"], "\n".join(LINES + ["borç 4321 liradır"]))
+    assert r["loss"], r
+
+
+def test_dropped_lines_leave_the_reference():
+    line = {"t": "KARAR DERGİSİ 12", "k": "kenar", "top": True, "p": 1}
+    r = compared([line["t"]] + LINES, "\n".join(LINES), [line])
+    assert not r["diffs"] and r["removed"]["kenar"] == 14 and not r["unfound"], r["removed"]
+    r = compared([line["t"]] * 2 + LINES, "\n".join(LINES), [line])        # iki kez basılmış üstbilgi
+    assert not r["diffs"], r["diffs"]
+    r = compared(LINES, "\n".join(LINES), [line])
+    assert len(r["unfound"]) == 1
+
+
+def test_markdown_is_stripped_without_losing_text():
+    md = "---\ntitle: \"x\"\n---\n\n# Baş*lık*\n\n5 \\* 3 = 15 ve madde 5<sup>2</sup> \\[not]\n"
+    got = karsilastir.clean(karsilastir.md_plain(md, False, False))
+    assert got == "Başlık5*3=15vemadde52[not]", got
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    failed = 0
+    for name in [k for k in sorted(globals()) if k.startswith("test_")]:
+        test = globals()[name]
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                test(tmp) if test.__code__.co_argcount else test()
+                print(f"GEÇTİ  {name}")
+            except Exception:
+                failed += 1
+                print(f"KALDI  {name}\n{traceback.format_exc()}")
+    sys.exit(1 if failed else 0)
