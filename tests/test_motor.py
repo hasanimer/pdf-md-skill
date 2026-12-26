@@ -105,6 +105,16 @@ def test_letters_outside_the_basic_plane(tmp):
     "".join(got).encode("utf-8")
 
 
+def test_scaled_text_with_wide_gaps(tmp):
+    """Nesnenin içindeki geniş aralığa PDFium'un eklediği boşluğun matrisi başkadır; punto ve yön ilk harften alınır."""
+    content = ("BT /F1 24 Tf 0.5 0 0 0.5 72 700 Tm [(Esas) -900 (Karar) -900 (No)] TJ "
+               "/F1 12 Tf 0 1 -1 0 300 300 Tm [(yan) -900 (yazi)] TJ 1 0 0 1 72 660 Tm (duz) Tj ET")
+    page = first_page(raw_pdf(os.path.join(tmp, "aralik.pdf"), content, HELV))
+    assert {round(s["size"], 2) for p in page.pieces for s in p["spans"]} == {12.0}, page.pieces
+    assert " ".join(texts(page)).split() == ["Esas", "Karar", "No", "duz"], texts(page)
+    assert "".join(page.rotated).replace(" ", "") == "yanyazi", page.rotated
+
+
 def test_ligature_keeps_all_letters(tmp):
     """Tek biçimle basılan "ffi" ve "…" bütün harfleriyle, boşluksuz okunur."""
     got = mapped(tmp, "BT /F1 12 Tf 72 700 Td (eWcient) Tj 0 -20 Td (son% ve) Tj ET",

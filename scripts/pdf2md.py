@@ -20,6 +20,7 @@ from pdfmotor import Document, PdfError
 SYMBOL_FONTS = ("opensymbol", "symbol", "wingdings", "webdings", "zapfdingbats", "dingbats")
 OMISSION = re.compile(r"^[\[(]?\s*(…|\.{3,})\s*[\])]?$")   # tek başına duran atlama işareti
 TOC_LINE = re.compile(r"(\.{4,}|…{2,}|(\. ){4,}|_{4,})[\s\u200b.…]*(\d+|[ivxlcdm]+)[\s\u200b]*$", re.I)
+TOC_MARKS = ("....", "……", ". . . . ", "____")      # TOC_LINE bunlardan biri olmadan eşleşmez; aramak desenden çok ucuzdur
 TOC_HEAD = re.compile(r"(i\u0307?çindekiler|contents|tableofcontents)")
 LIST_HEAD = re.compile(r"(tablo|şekil|çizelge|grafik|resim|harita|table|figure|ek(ler)?(listesi)?$)")
 PAGE_NO = re.compile(r"^(sayfa|page|s\.|p\.)?\s*[-–—]?\s*\d+\s*([/|]\s*\d+)?\s*[-–—]?$", re.I)
@@ -373,7 +374,7 @@ def find_toc_lines(pages, npages):
     drop, runs = set(), []
     for lines in pages:
         rows = [ln for ln in lines if ln["text"]]
-        at = [i for i, ln in enumerate(rows) if TOC_LINE.search(ln["text"])]
+        at = [i for i, ln in enumerate(rows) if any(x in ln["text"] for x in TOC_MARKS) and TOC_LINE.search(ln["text"])]
         if len(at) < 5:
             continue
         if runs and runs[-1][-1][0][0]["page"] == rows[0]["page"] - 1:
@@ -672,12 +673,11 @@ def pick_para_mode(geo):
 
 def rtl_ratio(lines):
     total = rtl = 0
-    for ln in lines[:20000]:
-        for ch in ln["text"]:
-            if ch.isalpha():
-                total += 1
-                o = ord(ch)
-                rtl += 0x0590 <= o <= 0x08FF or 0xFB1D <= o <= 0xFDFF or 0xFE70 <= o <= 0xFEFF
+    for ch, n in collections.Counter("".join(ln["text"] for ln in lines[:20000])).items():
+        if ch.isalpha():
+            total += n
+            o = ord(ch)
+            rtl += n * (0x0590 <= o <= 0x08FF or 0xFB1D <= o <= 0xFDFF or 0xFE70 <= o <= 0xFEFF)
     return rtl / total if total else 0
 
 
@@ -686,7 +686,7 @@ def rtl_ratio(lines):
 def escape_md(text):
     text = text.replace("\\", "\\\\").replace("*", r"\*").replace("<", r"\<").replace("`", r"\`")
     text = text.replace("[", r"\[")
-    return re.sub(r"(?<![^\W_])_|_(?![^\W_])", r"\\_", text)     # sözcük içi '_' vurgu açmaz
+    return re.sub(r"(?<![^\W_])_|_(?![^\W_])", r"\\_", text) if "_" in text else text     # sözcük içi '_' vurgu açmaz
 
 
 def render(spans, base_bold, raw):
@@ -717,7 +717,7 @@ def render(spans, base_bold, raw):
         m = re.match(r"^([\W_]*)(.*?)([\W_]*)$", text, re.S)
         lead, core, trail = m.group(1), m.group(2), m.group(3)
         out += escape_md(lead) + (f"{mark}{escape_md(core)}{mark[::-1]}" if core else "") + escape_md(trail)
-    return re.sub(r"[ \t ]+", " ", out).strip()
+    return re.sub(r"[ \t ]{2,}|[\t ]", " ", out).strip()
 
 
 def protect_start(text):
@@ -795,6 +795,11 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
         short = prev["x1"] < right - 0.2 * width
         return not indent and not (short and SENT_END.search(prev["text"]))
 
+    def starts(prev, ln):
+        """Cümlesi bitmiş satırın ardından gelen, kendisi dolu olmayan satır, paragrafın devamı değildir."""
+        return SENT_END.search(re.sub(r"\d+$", "", prev["text"])) and not prev["allbold"] \
+            and not ln["text"][0].islower() and ln["text"][0] not in "(_" and ln["x1"] < right - 0.1 * width
+
     prev = None
     for ln in without_edge_blanks(lines, hmap):
         if not ln["text"]:
@@ -820,13 +825,10 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
         omission = bool(OMISSION.match(ln["text"]))
         in_body = cur is not None and cur["level"] == 0 and prev is not None and not big_gap \
             and not ln["bullet"] and not omission and not cur.get("omission")
-        # Cümlesi bitmiş satırın ardından gelen, kendisi dolu olmayan satır, paragrafın devamı değildir
-        starts = prev is not None and SENT_END.search(re.sub(r"\d+$", "", prev["text"])) and not prev["allbold"] \
-            and not ln["text"][0].islower() and ln["text"][0] not in "(_" and ln["x1"] < right - 0.1 * width
         # Düzeyi --headings ile verilmiş, puntosu gövdeden ayrı satır hep başlıktır. Gövde puntosundaki kalın satır
         # paragrafın içindeki vurgu da olabilir: ona yine aşağıdaki süreklilik denetimi bakar.
         given = style_of(ln) in opts["given"] and abs(ln["size"] - body[0]) > 0.4
-        if level and mark is None and in_body and not starts and not given and continues(prev, ln) \
+        if level and mark is None and in_body and not given and not starts(prev, ln) and continues(prev, ln) \
                 and (abs(ln["size"] - body[0]) <= 0.4 or prev["page"] == ln["page"]):
             # Paragrafı sürdüren başlık stilindeki satır başlık değildir. Sayfa başındaki büyük
             # puntolu satır bunun dışındadır: önceki sayfanın dolu biten son satırını sürdürüyor
@@ -850,7 +852,7 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
             last = cur["spans"][-1]["text"]
             if prev["soft"]:
                 pass                          # yumuşak tire: sözcük boşluksuz birleşir
-            elif level == 0 and re.search(r"\w-$", last):
+            elif level == 0 and "-" in last[-2:] and re.search(r"\w-$", last):
                 # sözcük içi tireden bölünmüş satır boşluksuz birleşir ("B-" + "Blok")
                 if opts["dehyphenate"] and ln["text"][:1].islower():
                     cur["spans"][-1]["text"] = last[:-1]
@@ -1285,11 +1287,21 @@ def cmd_convert(args):
 
 def pdftotext(pdf, first, last, mode):
     """(sayfa metinleri, bozuk olduğu için atlanan sayfalar)."""
-    res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-f", str(first), "-l", str(last), *mode, pdf, "-"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+    def run(first, last):
+        res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-f", str(first), "-l", str(last), *mode, pdf, "-"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return res, [int(n) for n in re.findall(r"Kid object \(page (\d+)\)", res.stderr)]
+
+    if last - first >= 150:             # uzun belgenin iki yarısı aynı anda okunur; bir yarısı aksarsa bütünü yeniden okunur
+        middle = (first + last) // 2
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            halves = list(pool.map(run, (first, middle + 1), (middle, last)))
+        if not any(res.returncode or skipped for res, skipped in halves):
+            return "".join(res.stdout for res, _ in halves).split("\f")[:-1], []
+    res, skipped = run(first, last)
     if res.returncode != 0:
         die(f"pdftotext başarısız (dosya hasarlı olabilir, yeniden indir): {res.stderr.strip()[:200]}")
-    return res.stdout.split("\f")[:-1], [int(n) for n in re.findall(r"Kid object \(page (\d+)\)", res.stderr)]
+    return res.stdout.split("\f")[:-1], skipped
 
 
 def printed_once(pdf, number, text):
@@ -1325,20 +1337,22 @@ def reference_pages(pdf, first, last):
                   for order in (lambda page: page.pieces, lambda page: [
                       p for row in page_rows(page.pieces)[0] for p in sorted(row["pieces"], key=lambda p: p["x0"])])]
         return [list(zip(numbers, texts)) for texts in orders], None
-    orders = []
+    orders, modes = [], (["-raw"], [])
     with tempfile.TemporaryDirectory() as tmp, open_pdf(pdf) as doc:
         # pdftotext sayfanın kesim alanı dışındaki yazıyı da okur; ona yalnız görünen alan verilir
         visible = os.path.join(tmp, "gorunen.pdf")
         source = visible if doc.save_visible(visible) else pdf
-        for mode in (["-raw"], []):
-            texts, skipped = pdftotext(source, first, last, mode)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            runs = list(pool.map(lambda mode: pdftotext(source, first, last, mode), modes))
+        for mode, (texts, skipped) in zip(modes, runs):
             if skipped:         # -f ile -l atlanan sayfayı saymaz, numaralar kayar: hepsi okunur, atlananın yeri açılır
                 texts, skipped = pdftotext(source, 1, len(doc), mode)
                 for i, number in enumerate(skipped):
                     texts.insert(number - 1 + i, "")
                 texts = texts[first - 1:last]
             orders.append(list(zip(numbers, texts + [""] * len(numbers))))
-        orders[0] = [(number, printed_once(source, number, text)) for number, text in orders[0]]
+        with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+            orders[0] = list(zip(numbers, pool.map(lambda page: printed_once(source, *page), orders[0])))
     return orders, "pdftotext"
 
 
@@ -1397,10 +1411,12 @@ def changed_numbers(moved, reference, by_page, md):
     there, local, here = collections.Counter(), collections.Counter(), numbers(md)
     for page, text in reference:
         own = numbers(text)
-        there += own
+        there.update(own)               # Counter'da '+=' her seferinde bütün sözlüğü dolaşır
         if page in near:
-            local += own
-    there.subtract(sum((numbers(d["t"]) for lines in by_page.values() for d in lines), collections.Counter()))
+            local.update(own)
+    for lines in by_page.values():
+        for d in lines:
+            there.subtract(numbers(d["t"]))
     gone, new = list((+(there - here) & local).elements()), list((+(here - there)).elements())
 
     def digits(texts):
