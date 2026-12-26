@@ -17,6 +17,7 @@ import pypdfium2.raw as c
 BOLD_NAME = re.compile(r"bold|black|heavy|semibd|demi(?!r)|kal.{0,2}n\b|(?:^|-)medi(?:$|[^u])"
                        r"|^(?:cm|sf|lm|ec)[a-z]*bx|[-,]bd", re.I)
 ITAL_NAME = re.compile(r"ital|obli|slant|e[gğ]ik", re.I)
+TEXT_FIELDS = (c.FPDF_FORMFIELD_TEXTFIELD, c.FPDF_FORMFIELD_COMBOBOX, c.FPDF_FORMFIELD_LISTBOX)
 LINE_HYPHEN = 2         # PDFium satır sonundaki '-' ve yumuşak tireyi bu koda çevirir
 SPACE_GAP, BREAK_GAP = 0.15, 0.8        # punto oranı: sözcük arası boşluk, yeni parça
 
@@ -141,10 +142,16 @@ class Document:
         page, kinds = self._open(number), set()
         if number in self._values:
             return page                 # daha önce okundu; içeriğe katılan alanlar artık not olarak durmaz
-        if self._form and self._undrawn(page):      # bunları PDFium çizer: sayfa bir kez form ortamıyla açılır
+        bare = self._undrawn(page) if self._form else ()
+        if bare:                        # PDFium bunları ancak sayfa bir kez form ortamıyla açılınca tanır
             page.close()
             self._pdf[number - 1].close()
             page = self._open(number)
+            for i in bare:              # türü artık bellidir; çizilende "İ", "ğ", "ı" yoktur, değeri _value yazar
+                note = c.FPDFPage_GetAnnot(page.raw, i)
+                if c.FPDFAnnot_GetFormFieldType(self._form, note) in TEXT_FIELDS:
+                    c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
+                c.FPDFPage_CloseAnnot(note)
         values, turn = self._values.setdefault(number, []), page.get_rotation() // 90 % 4
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
@@ -169,15 +176,16 @@ class Document:
         return self._redraw
 
     def _undrawn(self, page):
-        """Görünümü olmayan liste kutusu ya da AcroForm/Fields'te yazılı olmayan alan var mı?"""
-        found = False
+        """AcroForm/Fields'te yazılı olmayan, görünümsüz bir alan varsa: sayfadaki bütün görünümsüz alanların sırası."""
+        found, bare = False, []
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
-            found |= c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_WIDGET \
-                and c.FPDFAnnot_GetFormFieldType(self._form, note) in (-1, c.FPDF_FORMFIELD_LISTBOX) \
-                and c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) <= 2
+            if c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_WIDGET \
+                    and c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) <= 2:
+                bare.append(i)
+                found |= c.FPDFAnnot_GetFormFieldType(self._form, note) == -1
             c.FPDFPage_CloseAnnot(note)
-        return found
+        return bare if found else []
 
     def _value(self, note, i, turn):
         """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri, _read'in verdiği harfler biçiminde."""
@@ -189,27 +197,31 @@ class Document:
 
         form, unseen = self._form, c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW
         if c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET or c.FPDFAnnot_GetFlags(note) & unseen \
-                or c.FPDFAnnot_GetFormFieldType(form, note) not in (c.FPDF_FORMFIELD_TEXTFIELD, c.FPDF_FORMFIELD_COMBOBOX) \
+                or c.FPDFAnnot_GetFormFieldType(form, note) not in TEXT_FIELDS \
                 or c.FPDFAnnot_GetFormFieldFlags(form, note) & 1 << 13:
             return []
         drawn = re.search(r"T[jJ]\b|[)>]\s*['\"]|/\S+\s+Do\b", string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL))
         if drawn and not self._stale():
             return []
-        chosen = [k for k in range(c.FPDFAnnot_GetOptionCount(form, note)) if c.FPDFAnnot_IsOptionSelected(form, note, k)]
-        value = string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, chosen[0], *to)) if chosen \
-            else string(c.FPDFAnnot_GetFormFieldValue, form, note)      # V seçeneğin kodudur ("34"); görünen, adıdır
-        rows = [row for row in value.splitlines() if row.strip()]
-        if rows and drawn:
-            c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
         rect = c.FS_RECTF()
         c.FPDFAnnot_GetRect(note, rect)
-        points = re.search(r"([\d.]+)\s+Tf\b", string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
         x0, x1, y0, y1 = sorted((rect.left, rect.right)) + sorted((rect.bottom, rect.top))
         if min(x1 - x0, y1 - y0) < 1:
             return []                   # sıfır boyutlu alan sayfada görünmez
         wide, high = (y1 - y0, x1 - x0) if turn % 2 else (x1 - x0, y1 - y0)
+        points = re.search(r"(\d*\.?\d+|\d+\.)\s+Tf\b", string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
+        points = float(points[1]) if points else 0
+        # V seçeneğin kodudur ("34"); görünen, adıdır. Liste kutusunda seçili olanla birlikte kutuya sığanlar görünür.
+        listed = c.FPDFAnnot_GetFormFieldType(form, note) == c.FPDF_FORMFIELD_LISTBOX
+        options = [k for k in range(c.FPDFAnnot_GetOptionCount(form, note))
+                   if c.FPDFAnnot_IsOptionSelected(form, note, k) or listed and (k + 1) * (points or 10) <= high]
+        rows = [string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, k, *to)) for k in options] \
+            or string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines()
+        rows = [row for row in rows if row.strip()]
+        if rows and drawn:
+            c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
         step = high / max(1, len(rows))
-        size = points and min(float(points[1]), 1.2 * step) or max(4, min(10, 0.7 * step))
+        size = min(points, 1.2 * step) or max(4, min(10, 0.7 * step))
         out, way = [], ((1, 0), (0, 1), (-1, 0), (0, -1))[turn]
         cx, cy = ((x0, y1), (x0, y0), (x1, y0), (x1, y1))[turn]          # görünen sol üst köşe
         style = (size, ("", False, False, 0.8, -0.2), way)

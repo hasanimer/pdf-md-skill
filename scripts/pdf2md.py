@@ -21,6 +21,7 @@ SYMBOL_FONTS = ("opensymbol", "symbol", "wingdings", "webdings", "zapfdingbats",
 OMISSION = re.compile(r"^[\[(]?\s*(…|\.{3,})\s*[\])]?$")   # tek başına duran atlama işareti
 TOC_LINE = re.compile(r"(\.{4,}|…{2,}|(\. ){4,}|_{4,})[\s\u200b.…]*(\d+|[ivxlcdm]+)[\s\u200b]*$", re.I)
 TOC_HEAD = re.compile(r"(i\u0307?çindekiler|contents|tableofcontents)")
+LIST_HEAD = re.compile(r"(tablo|şekil|çizelge|grafik|resim|harita|table|figure|ek(ler)?(listesi)?$)")
 PAGE_NO = re.compile(r"^(sayfa|page|s\.|p\.)?\s*[-–—]?\s*\d+\s*([/|]\s*\d+)?\s*[-–—]?$", re.I)
 SENT_END = re.compile(r"[.:;!?…]['\"”’)\]]?$")
 SMALL = 0.9             # gövdeden bu kadar punto küçük satır dipnot sayılır
@@ -377,7 +378,9 @@ def find_toc_lines(pages, npages):
     def not_toc(run, heads=False):
         # Sayfa numarası azalmaz ve sayfa sayısını aşmaz; ücret ya da miktar listesi ve dizin içindekiler değildir.
         found = [(i, int(n)) for rows, at in run for i in at if (n := TOC_LINE.search(rows[i]["text"]).group(3)).isdigit()]
-        steps = [b >= a for (i, a), (j, b) in zip(found, found[1:]) if b >= a or j == i + 1 or not heads]      # tablolar, şekiller
+        # Tablo, şekil ve ek listesi sayfa numarasını baştan başlatır; adsız ara başlık ("MOBİLYA") miktar listesindedir
+        steps = [b >= a for (i, a), (j, b) in zip(found, found[1:]) if b >= a or not heads
+                 or not any(LIST_HEAD.match(squash(rows[k]["text"])) for rows, _ in run for k in range(i + 1, j))]
         nums = [n for _, n in found]
         return nums and (sum(steps) < 0.6 * len(steps) or max(nums) - min(nums) > 2 * npages)
 
@@ -1208,21 +1211,24 @@ def read_text(path):
 
 
 def lost_toc_lines(dropped, b, ignore):
-    """İçindekiler sanılıp atılmış ama gövdede geçmeyen satırlar. Noktalı satırda azı olağandır (yazım farkı);
-    sayfanın ilk noktalı satırından önceki ya da sonuncusundan sonraki düz satırda tek satır bile bildirilir."""
+    """İçindekiler sanılıp atılmış ama gövdede geçmeyen satırlar. Noktalı satırda azı olağandır (yazım farkı), ama bir
+    sayfanın çoğu geçmiyorsa o sayfa içindekiler değildir (malzeme listesi). Sayfanın ilk noktalı satırından önceki ya da sonuncusundan sonraki düz satırda tek satır bile bildirilir."""
     pages, plain = collections.defaultdict(list), []
     for d in dropped:
         if d["k"] == "icindekiler":
             pages[d["p"]].append(d)
     entries = [d for ds in pages.values() for d in ds if TOC_LINE.search(d["t"])]
     lost = [d for d in entries if len(title := clean(TOC_LINE.sub("", d["t"]), ignore)) >= 4 and title not in b]
+    missing, some = {id(d) for d in lost}, []
     for ds in pages.values():
         at = [i for i, d in enumerate(ds) if TOC_LINE.search(d["t"])]
+        here = [ds[i] for i in at if id(ds[i]) in missing]
+        some += here if len(here) >= 3 and len(here) > 0.5 * len(at) else []
         # Süren içindekiler sayfasının başındaki bir iki düz satır, önceki sayfada başlayan girdinin devamıdır
         begin = at[0] if at and at[0] <= 2 and ds[0]["p"] - 1 in pages else 0
         plain += [d for i, d in enumerate(ds) if at and i >= begin and not at[0] <= i <= at[-1]
                   and not TOC_HEAD.match(squash(d["t"])) and len(text := clean(d["t"], ignore)) >= 4 and text not in b]
-    return plain + (lost if len(lost) > 0.2 * len(entries) else [])
+    return plain + (lost if len(lost) > 0.2 * len(entries) else some)
 
 
 def pages_without_text(pdf, pages):

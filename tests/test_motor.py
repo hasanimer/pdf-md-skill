@@ -202,11 +202,34 @@ def form_pdf(tmp, field, listed=True, extra=()):
 def test_form_field_kinds(tmp):
     """Alan kendi puntosuyla, seçim kutusu görünen adıyla okunur; forma yazılmamış alan ve liste kutusu da okunur."""
     assert form_pdf(tmp, "/FT/Tx/V(DAVA DILEKCESI)") == [("DAVA DILEKCESI", 18)]
+    assert [t for t, _ in form_pdf(tmp, "/FT/Tx/V(DAVA)/DA(/Helv . Tf)")] == ["DAVA"]          # bozuk punto
     options = "/Opt[[(06)(Ankara)][(34)(Istanbul)]]"
     assert [t for t, _ in form_pdf(tmp, "/FT/Ch/Ff 131072/V(34)" + options)] == ["Istanbul"]
     assert [t for t, _ in form_pdf(tmp, "/FT/Tx/V(Ankara 2019/7)", listed=False)] == ["Ankara 2019/7"]
-    got = form_pdf(tmp, "/FT/Ch/Rect[200 640 400 716]/V(Ankara)/Opt[(Ankara)(Istanbul)]")
-    assert "Ankara" in "".join(t for t, _ in got), got
+    cities = "/Opt[(Ankara)(Istanbul)(Bursa)(Adana)(Konya)(Mersin)]"          # kutuya ikisi sığar, seçili olan altta
+    assert [t for t, _ in form_pdf(tmp, "/FT/Ch/Rect[200 640 400 680]/V(Konya)" + cities)] == ["Ankara", "Istanbul", "Konya"]
+
+
+def test_undrawn_fields_keep_turkish_letters(tmp):
+    """Forma yazılmamış alan için sayfayı PDFium çizince öbür alanların "ğ", "ı", "İ" harfleri de düşmemeli."""
+    def finish(doc):
+        page = doc[0]
+        for n, (kind, value) in enumerate(((pymupdf.PDF_WIDGET_TYPE_TEXT, "Iğdır Asliye Hukuk"),
+                                           (pymupdf.PDF_WIDGET_TYPE_TEXT, "Yetim İğne Işık"),
+                                           (pymupdf.PDF_WIDGET_TYPE_LISTBOX, "İzmir"))):
+            w = pymupdf.Widget()
+            w.field_type, w.field_name, w.field_value = kind, f"alan{n}", value
+            w.rect = pymupdf.Rect(150, 200 + 60 * n, 400, 230 + 60 * n)
+            w.choice_values = ["İzmir", "Iğdır"] if n == 2 else None
+            page.add_widget(w)
+        fields = [w.xref for w in page.widgets()]
+        for xref in fields:
+            doc.xref_set_key(xref, "AP", "null")
+        doc.xref_set_key(doc.pdf_catalog(), "AcroForm/Fields", f"[{fields[0]} 0 R {fields[2]} 0 R]")
+    path = drawn(tmp, lambda page: page.insert_text((72, 100), "Taraf:"), finish=finish)
+    with pdfmotor.Document(path) as doc:
+        got, again = texts(doc.page(1)), texts(doc.page(1))
+    assert sorted(got) == sorted(["Taraf:", "Iğdır Asliye Hukuk", "Yetim İğne Işık", "İzmir", "Iğdır"]) and again == got, (got, again)
 
 
 def test_form_value_is_written_once_and_only_if_visible(tmp):

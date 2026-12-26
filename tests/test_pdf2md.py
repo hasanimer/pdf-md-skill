@@ -519,22 +519,34 @@ def test_contents_sharing_a_page_with_text(tmp):
 
 
 def test_list_after_the_contents(tmp):
-    """İçindekilerin hemen ardından gelen noktalı miktar listesi, başlığıyla birlikte metinde kalır."""
+    """İçindekilerin hemen ardından gelen noktalı miktar listesi, başlığıyla birlikte metinde kalır. Miktarlar sayfa
+    numarası gibi hep artıyorsa liste ayırt edilemez, atılır; verify o zaman uyarır."""
     goods = [("Masa", 12), ("Sandalye", 4), ("Dolap", 7), ("Bilgisayar", 3), ("Yazıcı", 2), ("Telefon", 9)]
+    grouped = [("MOBİLYA", 0), ("Masa", 12), ("Sandalye", 30), ("ELEKTRONİK", 0), ("Bilgisayar", 8), ("Yazıcı", 10),
+               ("KIRTASİYE", 0), ("Defter", 5), ("Kalem", 20), ("TEMİZLİK", 0), ("Süpürge", 4), ("Kova", 6)]
+    rising = [("Masa", 6), ("Sandalye", 8), ("Dolap", 9), ("Bilgisayar", 12), ("Yazıcı", 14), ("Telefon", 17)]
 
-    def page(p, pno):
+    def page(p, pno, goods=goods):
         if pno in (2, 3):
             for i in range(24):
                 put(p, 72, 100 + 16 * i, f"Hizmet konusu {'abcdefghijklmnopqrstuvwx'[i]}{pno} {'.' * 60} {5 + (24 * (pno - 2) + i) // 4}")
         elif pno == 4:
             put(p, 72, 90, "EK-1 ZİMMET LİSTESİ", 11, "hebo")
             for i, (name, count) in enumerate(goods):
-                put(p, 72, 110 + 16 * i, f"{name} {'.' * 60} {count}")
+                put(p, 72, 110 + 16 * i, f"{name} {'.' * 60} {count}" if count else name, 11, "helv" if count else "hebo")
+        elif pno > 4 and pno < 17:      # içindekilerde adı geçen başlıklar
+            for i in range(4 * (pno - 5), 4 * (pno - 4)):
+                put(p, 72, 80 + 170 * (i % 4), f"Hizmet konusu {'abcdefghijklmnopqrstuvwx'[i % 24]}{2 + i // 24}", 11, "hebo")
+                body(p, top=100 + 170 * (i % 4), rows=8)
         else:
             body(p)
-    files = draw_pdf(tmp, "zimmet", 20, page)
-    res, md = converted(files)
-    assert "içindekiler 48," in res and "EK-1 ZİMMET LİSTESİ" in md and all(name in md for name, _ in goods), (res, md[-900:])
+    for name, items in (("zimmet", goods), ("gruplu", grouped)):
+        res, md = converted(draw_pdf(tmp, name, 20, lambda p, pno: page(p, pno, items)))
+        assert "içindekiler 48," in res and "EK-1 ZİMMET LİSTESİ" in md and all(t in md for t, _ in items), (res, md[-900:])
+    files = draw_pdf(tmp, "artan", 20, lambda p, pno: page(p, pno, rising))
+    md = converted(files)[1]
+    res = run("verify", files[2], files[0])
+    assert "Masa" in md or "TAM EŞLEŞME" not in res and "--keep-toc" in res and "Masa" in res, res
 
 
 def test_short_lines_after_the_contents(tmp):
