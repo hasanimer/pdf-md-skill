@@ -28,7 +28,7 @@ Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır
 
 ## 2. Yolu seç
 
-Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `TARANMIŞ`, `OCR KATMANI`, sonra ötekiler. `KISMEN TARANMIŞ`, `TABLO` ya da `ÇOK SÜTUN` ile birlikte çıkarsa o satırın yolunu izle; yalnız görsel olan sayfaları ayrıca OCR'dan geçir ya da aktarılmadıklarını teslimde say.
+Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `BOZUK SAYFA`, `TARANMIŞ`, `OCR KATMANI`, sonra ötekiler. `KISMEN TARANMIŞ`, `TABLO` ya da `ÇOK SÜTUN` ile birlikte çıkarsa o satırın yolunu izle; yalnız görsel olan sayfaları ayrıca OCR'dan geçir ya da aktarılmadıklarını teslimde say.
 
 | Uyarılar satırında | Yol |
 |---|---|
@@ -38,6 +38,7 @@ Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `TARANMIŞ`, `O
 | `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40`. Bu çıktıda `BAŞARISIZ` ya da `SIRA FARKI` beklenir: araç blokları başka sıraya koyar, üst/altbilgiyi atar, tabloyu yeniden biçimler. Hükme değil listeye bak. Her `EKSİK` ve `FAZLA` parçayı Markdown'da ara, `UYARI` satırındaki yalnız görsel sayfaları da say; gerçekten yok olan ya da iki kez yazılmış metin yoksa teslim et ve kalan farkları kullanıcıya say. |
 | `YANLIŞ KODLAMA` | Metin katmanında `ı`, `ş`, `ğ` yerine `ý`, `þ`, `ð` var. 3. adımla dönüştür, `verify`ı çalıştır, **ondan sonra** Markdown'da bu altı harfi değiştir (`ý→ı þ→ş ð→ğ Ý→İ Þ→Ş Ð→Ğ`) ve teslimde söyle. |
 | `HASARLI` ya da `HATA: PDF açılamadı` | Dosya eksik inmiş ya da bozuk. Kullanıcıdan yeniden indirmesini iste. |
+| `BOZUK SAYFA` | O sayfalar dosyada okunamıyor. Kullanıcıdan sağlam bir kopya iste; yoksa kalanı dönüştür ve hangi sayfaların eksik olduğunu teslimde say. |
 | `HATA: PDF parola korumalı` | Kullanıcıdan parolasız bir kopya iste. |
 | `BOŞ` | Belgede metin de görsel de yok; kullanıcıya bildir. |
 

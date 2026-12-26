@@ -7,7 +7,7 @@
 Çalıştırma: uv run tests/test_motor.py
 PyMuPDF yalnız örnek PDF'leri çizmek içindir; motor onu kullanmaz.
 """
-import os, re, sys, tempfile, traceback
+import os, pathlib, re, subprocess, sys, tempfile, traceback
 
 import pymupdf
 
@@ -452,6 +452,78 @@ def test_dropped_lines_leave_the_reference():
     assert [d["miss"] for d in title["diffs"]] == ["KARARDERGİSİ12"], title["diffs"]
     r = compared(LINES, "\n".join(LINES), [line])
     assert len(r["unfound"]) == 1
+
+
+def test_document_as_a_library(tmp):
+    """Olmayan sayfa ve kapatılmış belge açık hata verir; iş parçacıkları kilitlenmeden aynı metni okur."""
+    path = drawn(tmp, lambda page: page.insert_text((72, 100), "Gerekli olan bir satır"), pages=12)
+    with pdfmotor.Document(pathlib.Path(path)) as doc:
+        for number in (0, -1, 13):
+            for method in (doc.page, doc.is_blank):
+                try:
+                    raise AssertionError(method(number))
+                except IndexError as exc:
+                    assert "12 sayfa" in str(exc), exc
+        assert [page.number for page in doc.pages(11)] == [11, 12]
+    doc.close()                         # ikinci kez kapatmak zararsızdır
+    for use in (lambda: doc.page(1), lambda: len(doc), lambda: doc.metadata, doc.toc):
+        try:
+            raise AssertionError(use())
+        except ValueError as exc:
+            assert "kapatılmış" in str(exc), exc
+
+
+THREADS = """
+import sys, threading, time
+sys.path[:0] = [sys.argv[2]]
+import pdfmotor
+got, inside, peak, assemble = [], [], [], pdfmotor._assemble
+def slow(*args):                        # bu sırada başka iş parçacığı girebiliyor mu?
+    inside.append(1)
+    time.sleep(0.002)
+    peak.append(len(inside))
+    inside.pop()
+    return assemble(*args)
+pdfmotor._assemble = slow
+def read(closed):
+    for _ in range(6):
+        doc = pdfmotor.Document(sys.argv[1])
+        got.append("".join(s["text"] for page in doc.pages() for p in page.pieces for s in p["spans"]))
+        if closed:
+            doc.close()
+threads = [threading.Thread(target=read, args=(n % 2,)) for n in range(6)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+print(len(got), len(set(got)), len(got[0]) > 1000, max(peak))
+"""
+
+
+def test_threads_take_turns(tmp):
+    """PDFium aynı anda iki iş parçacığında çalışınca kilitlenir ya da çöker; motor onları sıraya sokar."""
+    def draw(page):
+        for i in range(30):
+            page.insert_text((72, 90 + 18 * i), f"Satır {i}: dilekçenin gövde metni burada sürer.")
+    path = drawn(tmp, draw, pages=12)
+    res = subprocess.run([sys.executable, "-c", THREADS, path, os.path.dirname(pdfmotor.__file__)],
+                         capture_output=True, text=True, timeout=60)
+    assert res.stdout.split() == ["36", "1", "True", "1"], (res.returncode, res.stdout, res.stderr[-500:])
+
+
+def test_broken_page_is_reported(tmp):
+    """Okunamayan sayfa sessizce boş sayılmaz; öbür sayfalar okunur."""
+    path = drawn(tmp, lambda page: page.insert_text((72, 100), "Gerekli olan bir satır"), pages=3)
+    with pymupdf.open(path) as doc:
+        xref = doc[1].xref
+    with open(path, "rb") as f:
+        data = f.read()
+    start = re.search(rb"(?<!\d)%d 0 obj\b" % xref, data).end()
+    end = data.index(b"endobj", start)
+    with open(path, "wb") as f:         # ikinci sayfanın nesnesi null olur
+        f.write(data[:start] + b"\nnull".ljust(end - start - 1) + b"\n" + data[end:])
+    with pdfmotor.Document(path) as doc:
+        pages = list(doc.pages())
+        assert not doc.save_visible(os.path.join(tmp, "gorunen.pdf"))
+    assert [page.broken for page in pages] == [False, True, False] and not pages[1].pieces and pages[2].pieces
 
 
 def test_markdown_is_stripped_without_losing_text():

@@ -518,6 +518,25 @@ def test_contents_sharing_a_page_with_text(tmp):
     assert "25.000 TL" in exact(files, "KABUL EDİLEBİLİR")
 
 
+def test_broken_page(tmp):
+    """Okunamayan sayfa "boş" diye geçiştirilmez: probe durdurur, convert ve verify sayfasını söyler."""
+    pdf, out, md = files = draw_pdf(tmp, "bozuk", 4, body)
+    with open(pdf, "rb") as f:
+        data = f.read()
+    with pymupdf.open(pdf) as doc:
+        start = re.search(rb"(?<!\d)%d 0 obj\b" % doc[1].xref, data).end()
+    end = data.index(b"endobj", start)
+    with open(pdf, "wb") as f:
+        f.write(data[:start] + b"\nnull".ljust(end - start - 1) + b"\n" + data[end:])
+    res = run("probe", pdf)
+    assert "BOZUK SAYFA: s. 2 " in res and "UYGUN DEĞİL" in res and "boş" not in res.split("Uyarılar")[1], res
+    assert "s. 2 bozuk" in converted(files)[0]
+    assert "s. 2 bozuk" in exact(files, "KABUL EDİLEBİLİR")
+    shutil.copy(md, os.path.join(tmp, "baska.md"))                              # raporu olmayan Markdown
+    res = run("verify", os.path.join(tmp, "baska.md"), pdf)
+    assert "s. 2 yalnız görsel ya da bozuk" in res and "TAM EŞLEŞME" not in res, res
+
+
 def test_list_after_the_contents(tmp):
     """İçindekilerin hemen ardından gelen noktalı miktar listesi, başlığıyla birlikte metinde kalır. Miktarlar sayfa
     numarası gibi hep artıyorsa liste ayırt edilemez, atılır; verify o zaman uyarır."""

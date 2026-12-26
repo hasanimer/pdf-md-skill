@@ -219,7 +219,7 @@ def read_pages(path, first, last):
             rows, multicol = page_rows(page.pieces)
             out.append(([build_line(r, page.number, page.height) for r in rows],
                         {"no": page.number, "rotated": page.rotated, "multicol": multicol, "images": page.images,
-                         "hidden": page.hidden}))
+                         "hidden": page.hidden, "broken": page.broken}))
     return out
 
 
@@ -242,7 +242,7 @@ def image_only(doc, info, own):
     scanned, blank = [], []
     for page in info:
         number = page["no"]
-        if own[number] >= 150:
+        if own[number] >= 150 or page["broken"]:
             continue
         if max((share for share, key in page["images"] if key not in paper), default=0) >= 0.6:
             scanned.append(number)
@@ -985,7 +985,7 @@ def prepare(args):
     return {"doc": doc, "npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
             "doubled": [{"p": ln["page"], "t": t, "k": "cift", "top": False} for ln in every for t in ln["twice"]],
             "suspects": suspects, "multicol": [page["no"] for page in info if page["multicol"]], "imageonly": scanned,
-            "blank": blank, "ocr": [page["no"] for page in info if page["hidden"] > 0.5], "body": body, "toc": toc,
+            "blank": blank, "broken": [page["no"] for page in info if page["broken"]], "ocr": [page["no"] for page in info if page["hidden"] > 0.5], "body": body, "toc": toc,
             "hmap": {k: v for k, v in hmap.items() if v > 0}, "allmap": hmap, "stats": stats,
             "anchored": anchored, "refined": refined, "geo": geo}
 
@@ -1065,6 +1065,9 @@ def cmd_probe(args):
     if doc.truncated:
         warns.append("HASARLI: dosyanın sonu eksik (yarım inmiş olabilir); yeniden indir")
         blocking = True
+    if st["broken"]:
+        warns.append(f"BOZUK SAYFA: s. {page_list(st['broken'])} okunamadı; belgenin sağlam bir kopyasını bul")
+        blocking = True
     ocr = st["ocr"]
     if ocr:
         big = len(ocr) > 0.1 * span
@@ -1130,7 +1133,7 @@ def cmd_convert(args):
               "last_page": st["last"], "body_style": fmt_key(st["body"]),
               "heading_map": {fmt_key(k): v for k, v in st["hmap"].items()}, "para_mode": mode,
               "raw_text": args.raw_text, "ignore_chars": ":" if args.strip_colon else "",
-              "dehyphenate": args.dehyphenate, "image_only_pages": st["imageonly"],
+              "dehyphenate": args.dehyphenate, "image_only_pages": st["imageonly"], "broken_pages": st["broken"],
               "ocr_pages": st["ocr"], "truncated": st["doc"].truncated,
               "multicolumn_pages": st["multicol"],
               "counts": {"headings": {str(k): v for k, v in sorted(levels.items()) if k},
@@ -1165,6 +1168,8 @@ def cmd_convert(args):
         print(f"UYARI        : s. {page_list(st['imageonly'])} yalnız görsel; metinleri aktarılmadı (OCR gerekir)")
     if st["ocr"]:
         print(f"UYARI        : s. {page_list(st['ocr'])} taranmış; metin görünmez OCR katmanından geldi, tanıma hatası olabilir")
+    if st["broken"]:
+        print(f"UYARI        : s. {page_list(st['broken'])} bozuk, okunamadı; metinleri aktarılmadı")
     if st["blank"]:
         print(f"Not          : s. {page_list(st['blank'])} boş görünüyor")
     if st["multicol"]:
@@ -1197,7 +1202,11 @@ def reference_pages(pdf, first, last):
                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
             if res.returncode != 0:
                 die(f"pdftotext başarısız (dosya hasarlı olabilir, yeniden indir): {res.stderr.strip()[:200]}")
-            texts = res.stdout.split("\f")
+            texts = res.stdout.split("\f")[:-1]
+            if len(texts) < len(numbers):       # pdftotext bozuk sayfayı atlar; sonrakilerin numarası kaymasın
+                for i, number in enumerate(numbers):
+                    if doc.page(number).broken:
+                        texts.insert(i, "")
             orders.append(list(zip(numbers, texts + [""] * len(numbers))))
     return orders, "pdftotext"
 
@@ -1238,7 +1247,7 @@ def pages_without_text(pdf, pages):
         for number in (number for number, text in pages if len("".join(text.split())) < 150):
             page = doc.page(number)
             own = sum(len(s["text"].strip()) for p in page.pieces for s in p["spans"])
-            if page.images and (own < 10 or max(share for share, _ in page.images) >= 0.6):
+            if page.broken or page.images and (own < 10 or max(share for share, _ in page.images) >= 0.6):
                 out.append(number)
     return out
 
@@ -1350,9 +1359,11 @@ def cmd_verify(args):
     if report.get("truncated"):
         warns.append("PDF'in sonu eksik (yarım inmiş olabilir)")
     if foreign and (pictures := pages_without_text(args.pdf, orders[0])):
-        warns.append(f"s. {page_list(pictures)} yalnız görsel; PDF'te metinleri yok, Markdown'da olup olmadıkları denetlenmedi")
+        warns.append(f"s. {page_list(pictures)} yalnız görsel ya da bozuk; PDF'te metinleri yok, Markdown'da olup olmadıkları denetlenmedi")
     if report.get("image_only_pages"):
         warns.append(f"s. {page_list(report['image_only_pages'])} yalnız görsel; metinleri iki tarafta da yok")
+    if report.get("broken_pages"):
+        warns.append(f"s. {page_list(report['broken_pages'])} bozuk, okunamadı; metinleri Markdown'da yok")
     if report.get("ocr_pages"):
         warns.append(f"s. {page_list(report['ocr_pages'])} metni OCR katmanından; denetim aktarımı ölçer, OCR'ın doğru okuduğunu değil")
     turned = collections.defaultdict(set)

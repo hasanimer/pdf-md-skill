@@ -9,10 +9,13 @@ PDFium'un atladığı ya da değiştirdiği harfleri geri getirmek bu modülün 
 
 Koordinatlar punto cinsindendir; başlangıç noktası, sayfanın göründüğü yöndeki sol üst köşesidir.
 """
-import collections, ctypes, io, math, os, re
+import collections, ctypes, functools, io, math, os, re, threading
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
+
+__version__ = "0.1.0"
+__all__ = ["Document", "Page", "PdfError"]
 
 BOLD_NAME = re.compile(r"bold|black|heavy|semibd|demi(?!r)|kal.{0,2}n\b|(?:^|-)medi(?:$|[^u])"
                        r"|^(?:cm|sf|lm|ec)[a-z]*bx|[-,]bd", re.I)
@@ -36,9 +39,9 @@ class Page:
     Her parça {"x0","y0","x1","y1","base","size","spans"}; her span {"text","size","font","bold","ital"}.
     rotated: yatay olmayan metinler. images: [(sayfanın kapladığı oranı, kimliği)]; aynı görsel her sayfada aynı
     kimliği taşır. hidden: görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı). grids: çizgili
-    tablo sayısı.
+    tablo sayısı. broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur.
     """
-    __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids")
+    __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids", "broken")
 
 
 def _fast(name, *args):
@@ -56,8 +59,30 @@ def _address(ptr):
     return ctypes.cast(ptr, ctypes.c_void_p).value
 
 
+_LOCK = threading.RLock()       # PDFium aynı anda tek iş parçacığında çalışabilir; ayrı süreçler birbirini beklemez
+
+
+def _guarded(method):
+    """PDFium'a dokunan işlev: iş parçacıklarını sıraya sokar, kapatılmış belgede açık bir hata verir."""
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        with _LOCK:
+            if self._pdf.raw is None:
+                raise ValueError("belge kapatılmış")
+            return method(self, *args, **kwargs)
+    return call
+
+
 class Document:
+    """Yolu verilen PDF. Açılamazsa PdfError yükseltir. Sayfa numaraları 1'den başlar.
+
+    truncated: dosyanın sonu eksik (yarım inmiş olabilir)."""
+
     def __init__(self, path):
+        with _LOCK:
+            self._load_file(path)
+
+    def _load_file(self, path):
         try:
             self._pdf = pdfium.PdfDocument(path)
         except pdfium.PdfiumError as exc:
@@ -71,6 +96,7 @@ class Document:
             f.seek(max(0, os.path.getsize(path) - 2048))
             self.truncated = b"%%EOF" not in f.read()       # PDFium yarım inmiş dosyayı da sessizce onarır
 
+    @_guarded
     def __len__(self):
         return len(self._pdf)
 
@@ -81,12 +107,15 @@ class Document:
         self.close()
 
     def close(self):
-        self._pdf.close()
+        with _LOCK:
+            self._pdf.close()
 
     @property
+    @_guarded
     def metadata(self):
         return {k.lower(): v for k, v in self._pdf.get_metadata_dict().items()}
 
+    @_guarded
     def toc(self):
         """Yer imleri: [(düzey, başlık, sayfa)]. Sayfası olmayanlar atlanır."""
         out = []
@@ -98,17 +127,21 @@ class Document:
         return out
 
     def pages(self, first=1, last=None, grids=False):
+        """first ile last arasındaki sayfalar (ikisi de dahil), sırayla."""
         for number in range(first, (last or len(self)) + 1):
             yield self.page(number, grids)
 
+    @_guarded
     def page(self, number, grids=False):
+        """Bir sayfanın metni. grids: çizgili tabloları da say. Olmayan sayfa IndexError yükseltir."""
         out = Page()
         out.number, out.pieces, out.rotated, out.images, out.hidden, out.grids = number, [], [], [], 0, 0
-        out.width, out.height = 595.0, 842.0
+        out.width, out.height, out.broken = 595.0, 842.0, False
         try:
             page = self._load(number)
         except pdfium.PdfiumError:
-            return out              # bozuk sayfa: boş döner, belge okunmaya devam eder
+            out.broken = True       # boş döner, belge okunmaya devam eder
+            return out
         try:
             view = _View(page)
             out.width, out.height = view.width, view.height
@@ -129,7 +162,9 @@ class Document:
         return out
 
     def _open(self, number):
-        """Sayfayı form ortamına bağlamadan açar (bkz. __init__)."""
+        """Sayfayı form ortamına bağlamadan açar (bkz. _load_file)."""
+        if not 1 <= number <= len(self._pdf):
+            raise IndexError(f"sayfa {number} yok; belge {len(self._pdf)} sayfa")
         self._pdf.formenv = None
         try:
             return self._pdf[number - 1]
@@ -234,6 +269,7 @@ class Document:
                 out.append([ord(ch), x, y, box, style, ("alan", i)])
         return out
 
+    @_guarded
     def is_blank(self, number, margin=0.12):
         """Sayfanın üst ve alt kenar kuşağı dışında görünen bir şey yok mu?"""
         try:
@@ -247,10 +283,15 @@ class Document:
         page.close()
         return len(inked) <= 1
 
+    @_guarded
     def save_visible(self, path):
         """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner."""
         cropped = False
-        for page in self._pdf:
+        for number in range(1, len(self._pdf) + 1):
+            try:
+                page = self._open(number)
+            except pdfium.PdfiumError:
+                continue
             box = page.get_bbox()
             if any(abs(a - b) > 0.5 for a, b in zip(box, page.get_mediabox())):
                 page.set_mediabox(*box)

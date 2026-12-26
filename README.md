@@ -6,7 +6,7 @@ Claude Code skill'i: metin katmanlı, tek sütunlu PDF'leri başlık hiyerarşil
 
 - `SKILL.md` — ajanın izlediği adımlar (yokla → yolu seç → dönüştür → doğrula → gözle denetle → teslim et)
 - `scripts/pdf2md.py` — `probe`, `convert`, `verify` alt komutları; `uv run` ile çalışır
-- `scripts/pdfmotor.py` — metin çıkarma motoru: PDF sayfası → konumlu, punto ve kalınlık bilgili satır parçaları
+- `scripts/pdfmotor.py` — metin çıkarma motoru: PDF sayfası → konumlu, punto ve kalınlık bilgili satır parçaları; `pyproject.toml` onu `pdfmotor` adıyla paketler
 - `scripts/karsilastir.py` — `verify`ın karşılaştırması: eksik, fazla ve yeri değişmiş metni sayfasıyla bulur
 - `tests/` — örnek PDF'lerini kendisi üreten testler
 
@@ -58,7 +58,11 @@ Dosya biçimini (sıkıştırma, şifreleme, yazı tipleri, bozuk dosyanın onar
 - doldurulmuş form alanlarını ve sayfaya yazılmış notları da sayfanın metni olarak okur,
 - görünmez OCR katmanını, döndürülmüş metni, görselleri ve çizgili tabloları bildirir.
 
-Başka bir projede kullanmak için `scripts/pdfmotor.py` dosyasını kopyalayıp `pypdfium2` kurmak yeterlidir:
+Başka bir projede yalnız motoru kullanmak için:
+
+```bash
+pip install git+https://github.com/hasanimer/pdf-md-skill
+```
 
 ```python
 from pdfmotor import Document
@@ -68,6 +72,8 @@ with Document("belge.pdf") as doc:
         for piece in page.pieces:
             print(page.number, piece["size"], "".join(span["text"] for span in piece["spans"]))
 ```
+
+Bütün işlevleri ve sınırları: [PAKET.md](PAKET.md).
 
 ## Kapsam
 

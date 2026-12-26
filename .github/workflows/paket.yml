@@ -1,0 +1,84 @@
+# pdfmotor paketini derler ve kurulmuş haliyle üç işletim sisteminde dener.
+# "pdfmotor-v0.1.0" gibi bir etiket gönderilirse, denemeler geçince PyPI'a yükler. Etiket __version__ ile aynı olmalıdır.
+# PyPI'daki yayıncı ayarı: proje pdfmotor, sahip hasanimer, depo pdf-md-skill, iş akışı paket.yml, ortam pypi.
+name: paket
+on:
+  push:
+    branches: ["**"]
+    tags: ["pdfmotor-v*"]
+    paths:
+      - scripts/pdfmotor.py
+      - scripts/karsilastir.py
+      - tests/test_motor.py
+      - pyproject.toml
+      - PAKET.md
+      - LICENSE
+      - .github/workflows/paket.yml
+permissions:
+  contents: read
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: Etiket sürümle aynı mı
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "pdfmotor-v$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' scripts/pdfmotor.py)"
+      - run: uv build --no-sources
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dist
+          path: dist/
+  dene:
+    needs: derle
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.14"]
+        include:
+          - python: "3.10"
+            pdfium: "==5.0.0" # pyproject.toml'daki en eski sürüm
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dist
+          path: dist/
+      - name: Kurulmuş paketi dene
+        run: |
+          rm scripts/pdfmotor.py # testler depodaki dosyayı değil, paketi bulsun
+          uv run --no-project --isolated --python ${{ matrix.python }} --with dist/*.whl \
+            --with "pypdfium2${{ matrix.pdfium }}" --with "pymupdf>=1.24.3,<2" python tests/test_motor.py
+  yayinla:
+    needs: dene
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pdfmotor/
+    permissions:
+      id-token: write
+    steps:
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dist
+          path: dist/
+      - run: uv publish

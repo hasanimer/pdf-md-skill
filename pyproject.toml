@@ -1,0 +1,37 @@
+# Yalnız motoru (scripts/pdfmotor.py) paketler. Skill'in betikleri buna ihtiyaç duymaz; uv run ile çalışır.
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pdfmotor"
+dynamic = ["version"]
+description = "PDF'ten konumlu ve stilli metin: Türkçe harfleri kaybetmeyen, serbest lisanslı motor / Positioned, styled text from PDFs, built on PDFium"
+readme = "PAKET.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Hasan İmer Akın" }]
+requires-python = ">=3.10"
+dependencies = ["pypdfium2>=5,<6"]
+keywords = ["pdf", "pdfium", "text-extraction", "turkish", "türkçe"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Natural Language :: Turkish",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Processing",
+]
+
+[project.urls]
+Repository = "https://github.com/hasanimer/pdf-md-skill"
+Issues = "https://github.com/hasanimer/pdf-md-skill/issues"
+
+[tool.hatch.version]
+path = "scripts/pdfmotor.py"
+
+[tool.hatch.build]
+only-include = ["scripts/pdfmotor.py"]
+
+[tool.hatch.build.targets.wheel]
+sources = ["scripts"]

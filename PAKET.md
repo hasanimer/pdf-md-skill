@@ -1,0 +1,80 @@
+# pdfmotor
+
+PDF'ten konumlu ve stilli metin çıkaran, ücretsiz ve serbest lisanslı (MIT) motor. Dosyayı Google'ın PDFium'u çözer; `pdfmotor` harfleri satır parçalarına toplar, puntoyu, kalını ve italiği belirler, PDFium'un sessizce atladığı harfleri geri getirir. Türkçe hukuk metinleriyle geliştirildi ve sınandı.
+
+*[English below](#english)*
+
+```bash
+pip install pdfmotor
+```
+
+Python 3.10 ya da üstü gerekir. Tek bağımlılığı [pypdfium2](https://github.com/pypdfium2-team/pypdfium2)'dir (BSD-3-Clause / Apache-2.0).
+
+```python
+from pdfmotor import Document
+
+with Document("belge.pdf") as doc:
+    for page in doc.pages():
+        for piece in page.pieces:
+            print(page.number, piece["size"], "".join(span["text"] for span in piece["spans"]))
+```
+
+## Neyi farklı yapar
+
+- Gömülü olmayan yazı tiplerinde kaybolan `İ`, `ş`, `ğ` harflerini geri getirir.
+- Satır sonu tiresini yumuşak tireden (`\xad`) ayırır, satır sonu boşluğunu korur.
+- Doldurulmuş form alanlarını ve sayfaya yazılmış notları sayfanın metni olarak okur.
+- Görünmez OCR katmanını, döndürülmüş metni, görselleri ve çizgili tabloları bildirir.
+
+## Başvuru
+
+`Document(yol)` — belgeyi açar. Açılamayan dosyada `PdfError` yükseltir; `reason` değeri `"password"` ya da `"broken"` olur. Kullanım bitince `close()` ile ya da `with` bloğuyla kapatılır.
+
+| | |
+|---|---|
+| `len(doc)` | sayfa sayısı |
+| `doc.page(n, grids=False)` | `n`. sayfa (1'den başlar); `grids=True` çizgili tabloları da sayar |
+| `doc.pages(first=1, last=None, grids=False)` | sayfalar, sırayla |
+| `doc.toc()` | yer imleri: `[(düzey, başlık, sayfa)]` |
+| `doc.metadata` | belge bilgileri (`title`, `author`, `producer` …) |
+| `doc.truncated` | dosyanın sonu eksik mi (yarım inmiş olabilir) |
+| `doc.is_blank(n)` | sayfada, kenar kuşakları dışında, görünen bir şey yok mu |
+| `doc.save_visible(yol)` | kesilmiş sayfaları görünen alana indirilmiş kopya; kesilmiş sayfa yoksa yazmaz, `False` döner |
+
+`Page` alanları:
+
+| | |
+|---|---|
+| `number`, `width`, `height` | sayfa numarası ve punto cinsinden boyutu |
+| `pieces` | aynı taban çizgisinde kesintisiz duran metin parçaları |
+| `rotated` | yatay olmayan metinler |
+| `images` | `[(sayfanın kapladığı oranı, kimliği)]`; aynı görsel her sayfada aynı kimliği taşır |
+| `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
+| `grids` | çizgili tablo sayısı |
+| `broken` | sayfa bozuk olduğu için okunamadı; öbür alanlar boştur |
+
+Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` taşır; her span `text`, `size`, `font`, `bold` ve `ital`. Koordinatlar punto cinsindendir, başlangıç noktası sayfanın göründüğü yöndeki sol üst köşesidir. Parçalar dosyadaki çizim sırasındadır.
+
+## Sınırlar
+
+- OCR yapmaz: metin katmanı olmayan taramadan metin çıkmaz.
+- Okuma sırası, sütun, paragraf ve tablo hücresi çıkarmaz; bunları konumlardan siz kurarsınız. Markdown'a çeviren ve çıktıyı doğrulayan araç [aynı depodadır](https://github.com/hasanimer/pdf-md-skill).
+- Parolalı belgeyi açmaz.
+- PDFium aynı anda tek iş parçacığında çalışır. Motor iş parçacıklarını sıraya sokar; hızlanmak için işi süreçlere bölün. Aynı süreçte `pypdfium2`'yi doğrudan da kullanıyorsanız bu sıra onu kapsamaz.
+- Sürüm 1.0'a kadar arayüz değişebilir.
+
+## English
+
+Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFium parses the file; `pdfmotor` groups characters into line pieces with font size, bold and italic, and restores characters PDFium silently drops, such as Turkish `İ`, `ş` and `ğ` in fonts that are not embedded. It also reads filled form fields and on-page notes, tells line-end hyphens from soft hyphens, and reports invisible OCR layers, rotated text, images and ruled tables.
+
+- `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`.
+- `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
+- `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
+- No OCR, no reading order, columns, paragraphs or table cells, no password-protected files.
+- PDFium is not thread-safe. Calls through `pdfmotor` are serialised; use processes for speed.
+
+Docstrings and error messages are in Turkish. The interface may change before 1.0.
+
+## Lisans
+
+[MIT](https://github.com/hasanimer/pdf-md-skill/blob/main/LICENSE). pypdfium2 ve içindeki PDFium BSD-3-Clause / Apache-2.0 lisanslıdır; kapalı kaynak ürünlerde de kullanılabilir.
