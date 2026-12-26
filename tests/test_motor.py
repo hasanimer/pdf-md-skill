@@ -164,9 +164,9 @@ def test_form_page_keeps_its_size(tmp):
 
 
 def test_form_letters_missing_in_the_field_font(tmp):
-    """Alanın yazı tipinde olmayan "İ", "ğ", "ı" düşmez; kaydedilmiş görünüm varsa o okunur, yeniden çizilmez."""
+    """Alanın yazı tipinde olmayan "İ", "ğ", "ı" düşmez. Kayıtlı görünüm, belge onu eski saymıyorsa okunur."""
     values = ["Şükrü Işığıgüzel", "İğdır Asliye Hukuk Mahkemesi", "yeni deger"]
-    def finish(doc):
+    def finish(doc, need=True):
         for i, value in enumerate(values):
             field = pymupdf.Widget()
             field.field_name, field.field_type, field.field_value = f"alan{i}", pymupdf.PDF_WIDGET_TYPE_TEXT, "kayitli gorunum"
@@ -176,11 +176,48 @@ def test_form_letters_missing_in_the_field_font(tmp):
             doc.xref_set_key(field.xref, "V", "<" + ("\ufeff" + values[i]).encode("utf-16-be").hex() + ">")
             if i < 2:
                 doc.xref_set_key(field.xref, "AP", "null")
-        doc.xref_set_key(doc.pdf_catalog(), "AcroForm/NeedAppearances", "true")
-    path = drawn(tmp, lambda page: page.insert_text((72, 100), "Taraf:"), finish=finish)
-    with pdfmotor.Document(path) as doc:
-        got, again = texts(doc.page(1)), texts(doc.page(1))
-    assert sorted(got) == sorted(["Taraf:", "kayitli gorunum"] + values[:2]) and again == got, (got, again)
+        if need:
+            doc.xref_set_key(doc.pdf_catalog(), "AcroForm/NeedAppearances", "true")
+    for need, last in ((True, "yeni deger"), (False, "kayitli gorunum")):
+        path = drawn(tmp, lambda page: page.insert_text((72, 100), "Taraf:"), finish=lambda doc: finish(doc, need))
+        with pdfmotor.Document(path) as doc:
+            got, again = texts(doc.page(1)), texts(doc.page(1))
+        assert sorted(got) == sorted(["Taraf:", last] + values[:2]) and again == got, (need, got, again)
+
+
+def form_pdf(tmp, field, listed=True, extra=()):
+    """Tek alanlı form: alanın sözlüğü olduğu gibi yazılır. 7. nesneden sonrası extra'dır."""
+    box = "" if "/Rect" in field else "/Rect[200 700 400 722]"
+    path = raw_pdf(os.path.join(tmp, "form.pdf"), "BT /F1 11 Tf 72 640 Td (Adres:) Tj ET", HELV,
+                   [f"<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/T(a)/DA(/Helv 18 Tf 0 g){box}{field}>>", *extra])
+    with open(path, encoding="latin-1") as f:
+        text = f.read()
+    form = f"/AcroForm<</Fields[{'6 0 R' if listed else ''}]/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv 5 0 R>>>>>>"
+    text = text.replace("/Type/Catalog", "/Type/Catalog" + form).replace("/Contents 4 0 R", "/Contents 4 0 R/Annots[6 0 R]")
+    with open(path, "w", encoding="latin-1") as f:      # kaydıran ekten sonra xref'i PDFium yeniden kurar
+        f.write(text)
+    return [(t, round(p["size"])) for page in [first_page(path)] for p, t in zip(page.pieces, texts(page)) if t != "Adres:"]
+
+
+def test_form_field_kinds(tmp):
+    """Alan kendi puntosuyla, seçim kutusu görünen adıyla okunur; forma yazılmamış alan ve liste kutusu da okunur."""
+    assert form_pdf(tmp, "/FT/Tx/V(DAVA DILEKCESI)") == [("DAVA DILEKCESI", 18)]
+    options = "/Opt[[(06)(Ankara)][(34)(Istanbul)]]"
+    assert [t for t, _ in form_pdf(tmp, "/FT/Ch/Ff 131072/V(34)" + options)] == ["Istanbul"]
+    assert [t for t, _ in form_pdf(tmp, "/FT/Tx/V(Ankara 2019/7)", listed=False)] == ["Ankara 2019/7"]
+    got = form_pdf(tmp, "/FT/Ch/Rect[200 640 400 716]/V(Ankara)/Opt[(Ankara)(Istanbul)]")
+    assert "Ankara" in "".join(t for t, _ in got), got
+
+
+def test_form_value_is_written_once_and_only_if_visible(tmp):
+    """Görünümü iç içe nesneyle çizilen değer iki kez yazılmaz; sıfır boyutlu alan sayfada görünmez, okunmaz."""
+    def shape(content, resources):
+        return (f"<</Type/XObject/Subtype/Form/BBox[0 0 200 22]/Resources<<{resources}>>/Length {len(content)}>>\n"
+                f"stream\n{content}\nendstream")
+    nested = [shape("q /Fm0 Do Q", "/XObject<</Fm0 8 0 R>>"),
+              shape("BT /Helv 11 Tf 2 6 Td (Ankara Asliye) Tj ET", "/Font<</Helv 5 0 R>>")]
+    assert form_pdf(tmp, "/FT/Tx/V(Ankara Asliye)/AP<</N 7 0 R>>", extra=nested) == [("Ankara Asliye", 11)]
+    assert form_pdf(tmp, "/FT/Tx/V(gizli kod 991)/Rect[300 500 300 500]") == []
 
 
 def test_space_at_line_end(tmp):
@@ -319,6 +356,14 @@ def test_swapped_values_where_one_contains_the_other():
         md = LINES + [f"birinci kalem madde {b} uyarınca", LINES[7], f"ikinci kalem madde {a} uyarınca"]
         r = compared(ref, "\n".join(md))
         assert r["loss"] == 2 * (len(b) - len(a)) and not r["moved"], (r["diffs"], r["moved"])
+
+
+def test_moved_number_beside_a_number_is_not_an_exchange():
+    """Dipnotun sonundaki sayıya bitişen sayfa numarası yer değiştirmiştir; "65" ile "765" gibi bir takas değildir."""
+    ref = LINES[:30] + ["Ankara 2024, sy. 312", "41"] + LINES[30:33] + ["Av. M. E. AYKUL"] + LINES[33:60]
+    md = LINES[:30] + ["Ankara 2024, sy. 312"] + LINES[30:33] + ["Av. M. E. AYKUL", "41"] + LINES[33:60]
+    r = compared(ref, "\n".join(md))
+    assert not r["loss"] and [m["text"] for m in r["moved"]] == ["41"], (r["diffs"], r["moved"])
 
 
 def test_lost_line_end_hyphen_is_seen():

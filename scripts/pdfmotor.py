@@ -9,7 +9,7 @@ PDFium'un atladığı ya da değiştirdiği harfleri geri getirmek bu modülün 
 
 Koordinatlar punto cinsindendir; başlangıç noktası, sayfanın göründüğü yöndeki sol üst köşesidir.
 """
-import collections, ctypes, math, os, re
+import collections, ctypes, io, math, os, re
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
@@ -65,7 +65,7 @@ class Document:
         # belgede alanın hazır görünümünü yeniden çizer ve yazı tipinde bulamadığı "İ", "ğ", "ı" harflerini siler.
         self._pdf.init_forms()
         self._form, self._values = self._pdf.formenv, {}
-        self._fonts = {}
+        self._fonts, self._redraw = {}, None
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 2048))
             self.truncated = b"%%EOF" not in f.read()       # PDFium yarım inmiş dosyayı da sessizce onarır
@@ -141,6 +141,10 @@ class Document:
         page, kinds = self._open(number), set()
         if number in self._values:
             return page                 # daha önce okundu; içeriğe katılan alanlar artık not olarak durmaz
+        if self._form and self._undrawn(page):      # bunları PDFium çizer: sayfa bir kez form ortamıyla açılır
+            page.close()
+            self._pdf[number - 1].close()
+            page = self._open(number)
         values, turn = self._values.setdefault(number, []), page.get_rotation() // 90 % 4
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
@@ -156,8 +160,27 @@ class Document:
             page = self._open(number)
         return page
 
+    def _stale(self):
+        """Belge alanların kayıtlı görünümünü eski sayıyor mu (NeedAppearances)? Okur, değeri yeniden çizer."""
+        if self._redraw is None:
+            copy = io.BytesIO()
+            self._pdf.save(copy)        # PDFium'da sorgusu yoktur; ama kaydederken sözlükleri açık yazar
+            self._redraw = b"/NeedAppearances true" in copy.getvalue()
+        return self._redraw
+
+    def _undrawn(self, page):
+        """Görünümü olmayan liste kutusu ya da AcroForm/Fields'te yazılı olmayan alan var mı?"""
+        found = False
+        for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
+            note = c.FPDFPage_GetAnnot(page.raw, i)
+            found |= c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_WIDGET \
+                and c.FPDFAnnot_GetFormFieldType(self._form, note) in (-1, c.FPDF_FORMFIELD_LISTBOX) \
+                and c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) <= 2
+            c.FPDFPage_CloseAnnot(note)
+        return found
+
     def _value(self, note, i, turn):
-        """Görünümü kaydedilmemiş metin ya da seçim alanının değeri, _read'in verdiği harfler biçiminde."""
+        """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri, _read'in verdiği harfler biçiminde."""
         def string(get, *args):
             size = get(*args, None, 0)
             buf = ctypes.create_string_buffer(size + 2)
@@ -167,17 +190,26 @@ class Document:
         form, unseen = self._form, c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW
         if c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET or c.FPDFAnnot_GetFlags(note) & unseen \
                 or c.FPDFAnnot_GetFormFieldType(form, note) not in (c.FPDF_FORMFIELD_TEXTFIELD, c.FPDF_FORMFIELD_COMBOBOX) \
-                or c.FPDFAnnot_GetFormFieldFlags(form, note) & 1 << 13 \
-                or re.search(r"T[jJ]\b|[)>]\s*['\"]", string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL)):
+                or c.FPDFAnnot_GetFormFieldFlags(form, note) & 1 << 13:
             return []
-        rows = [row for row in string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines() if row.strip()]
-        rect, points = c.FS_RECTF(), ctypes.c_float()
+        drawn = re.search(r"T[jJ]\b|[)>]\s*['\"]|/\S+\s+Do\b", string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL))
+        if drawn and not self._stale():
+            return []
+        chosen = [k for k in range(c.FPDFAnnot_GetOptionCount(form, note)) if c.FPDFAnnot_IsOptionSelected(form, note, k)]
+        value = string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, chosen[0], *to)) if chosen \
+            else string(c.FPDFAnnot_GetFormFieldValue, form, note)      # V seçeneğin kodudur ("34"); görünen, adıdır
+        rows = [row for row in value.splitlines() if row.strip()]
+        if rows and drawn:
+            c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
+        rect = c.FS_RECTF()
         c.FPDFAnnot_GetRect(note, rect)
-        c.FPDFAnnot_GetFontSize(form, note, points)
+        points = re.search(r"([\d.]+)\s+Tf\b", string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
         x0, x1, y0, y1 = sorted((rect.left, rect.right)) + sorted((rect.bottom, rect.top))
+        if min(x1 - x0, y1 - y0) < 1:
+            return []                   # sıfır boyutlu alan sayfada görünmez
         wide, high = (y1 - y0, x1 - x0) if turn % 2 else (x1 - x0, y1 - y0)
         step = high / max(1, len(rows))
-        size = points.value or max(4, min(10, 0.7 * step))
+        size = points and min(float(points[1]), 1.2 * step) or max(4, min(10, 0.7 * step))
         out, way = [], ((1, 0), (0, 1), (-1, 0), (0, -1))[turn]
         cx, cy = ((x0, y1), (x0, y0), (x1, y0), (x1, y1))[turn]          # görünen sol üst köşe
         style = (size, ("", False, False, 0.8, -0.2), way)

@@ -27,6 +27,7 @@ SMALL = 0.9             # gövdeden bu kadar punto küçük satır dipnot sayıl
 NOTE_NO = re.compile(r"\(?(\d{1,4})\)?\s?\D")
 LIST_NO = re.compile(r"(\(?\d{1,3}[.)]|\(\d{1,3}\)|\(?[a-zçğıöşü]\)|[-–])\s", re.I)
 DECIMAL_NO = re.compile(r"(\d{1,2}(?:\.\d{1,2})*)(?:\.?\s+\S|\.(?=[^\W\d_]))")
+OWN_NO = re.compile(r"(MADDE|Madde)\s+\d|\(?(\d{1,3}|[^\W\d_]|[IVX]+)[.)]\s")      # numarası olan satır yeni başlıktır
 CASE_NO = re.compile(r"\b(E|K|Esas|Karar)\b\D{0,8}\d{4}\s*/\s*\d+")
 ARTICLE = re.compile(r"(MADDE|Madde)\s+\d")
 UNIT = re.compile(r"(?:\w+ )?\w+(?:NC[İIUÜ]|nc[iıuü]) (KİTAP|KISIM|BÖLÜM|AYI?RIM|Kitap|Kısım|Bölüm|Ayı?rım)\W*(?:\(\d+\)\W*)*$")
@@ -314,7 +315,7 @@ def page_numbers(pages, body):
         for ln in rows[:2] + rows[-2:]:
             text = ln["text"].strip("-–— ").lower()
             roman = re.fullmatch(r"[ivxlc]+", text)
-            if ln["size"] > (1.3 * body[0] if roman else body[0] + 0.4):
+            if ln["size"] > (1.3 * body[0] if roman and ln["rel_y"] > 0.5 else body[0] + 0.4):
                 continue                # iri numara bölüm numarasıdır
             if roman:
                 nums = [values[ch] for ch in text]
@@ -373,22 +374,23 @@ def find_toc_lines(pages, npages):
         else:
             runs.append([(rows, at)])
 
-    def not_toc(run):
+    def not_toc(run, heads=False):
         # Sayfa numarası azalmaz ve sayfa sayısını aşmaz; ücret ya da miktar listesi ve dizin içindekiler değildir.
-        nums = [int(n) for rows, at in run for n in (TOC_LINE.search(rows[i]["text"]).group(3) for i in at) if n.isdigit()]
-        return nums and (sum(b >= a for a, b in zip(nums, nums[1:])) < 0.6 * (len(nums) - 1)
-                         or max(nums) - min(nums) > 2 * npages)
+        found = [(i, int(n)) for rows, at in run for i in at if (n := TOC_LINE.search(rows[i]["text"]).group(3)).isdigit()]
+        steps = [b >= a for (i, a), (j, b) in zip(found, found[1:]) if b >= a or j == i + 1 or not heads]      # tablolar, şekiller
+        nums = [n for _, n in found]
+        return nums and (sum(steps) < 0.6 * len(steps) or max(nums) - min(nums) > 2 * npages)
 
     for run in runs:
         if not_toc(run):
             continue
         for k, (rows, at) in enumerate(run):
-            if not_toc([(rows, at)]):       # içindekilerin hemen ardından gelen miktar listesi
+            if not_toc([(rows, at)], True):       # içindekilerin hemen ardından gelen miktar listesi
                 continue
             if len(at) >= 0.5 * len(rows):
                 # Son noktalı satırdan sonrası gövdedir. İlk sayfada öncesi de öyledir: atılma "İÇİNDEKİLER" satırından başlar.
                 start = 0 if k else next((i for i in range(at[0]) if TOC_HEAD.match(squash(rows[i]["text"]))), at[0])
-                number = [i for i in range(at[-1] + 1, len(rows)) if PAGE_NO.match(rows[i]["text"])
+                number = [i for i in range(max(at[-1] + 1, len(rows) - 1), len(rows)) if PAGE_NO.match(rows[i]["text"])
                           or re.fullmatch(r"[-–— ]*[ivxlc]+[-–— ]*", rows[i]["text"], re.I)]      # sayfanın kendi numarası
                 at = [*range(start, at[-1] + 1), *number]
             else:       # iki girdinin arasında kalan bir iki satır, sarılmış girdinin başıdır
@@ -500,8 +502,18 @@ def number_levels(rows, hmap, dropped):
     # ("EK-1", "SONUÇ", "A. ...") üstüne çıkar, "3. Hukuk Dairesi" ve "65. maddesi" de bölüm numarası sanılırdı.
     chapters = [level for (depth, level, a), (_, _, b) in zip(found, found[1:])
                 if depth < top == 2 and level and b["text"].startswith(re.match(r"\d+", a["text"]).group() + ".1")]
+    own = base
     if chapters and collections.Counter(chapters).most_common(1)[0][0] == base:
         base += 1
+    base = max(top, base)
+    # Yer kalmadıysa, yalnız kapakta geçen stillerin tuttuğu düzeyler geri alınır: numaralı stil bütünüyle yükselir
+    first, last = (next(i for i, ln in enumerate(rows) if ln is found[k][2]) for k in (0, -1))
+    above = max((v for ln in rows[first:last] if (v := ln.get("lv", hmap.get(style_of(ln), 0))) < own), default=0)
+    shift = min(base + max(depth for depth, _, _ in deep) - top - 6, own - above - 1)
+    if shift > 0:
+        base -= shift
+        for key in {style_of(ln) for ln in rows if hmap.get(style_of(ln)) == own}:      # --headings ile verilen kalır
+            hmap[key] -= shift
     for depth, level, ln in found:
         if depth >= top:
             ln["lv"] = min(6, base + depth - top)
@@ -528,8 +540,9 @@ def statute_levels(rows, hmap, geo):
     top = min(rank for _, rank in units)
     base = next((hmap[style_of(rows[i])] for i, rank in units if rank == top and hmap.get(style_of(rows[i]))),
                 max((hmap[k] for k in hmap if k[0] > geo["size"] + 0.4), default=0) + 1)
-    above = [hmap[style_of(ln)] for ln in rows[units[0][0]:units[-1][0]] if hmap.get(style_of(ln), 6) < base and centred(ln)
-             and re.search(r"[^\W\d_]{3}", ln["text"])]
+    # Birimin hemen üstündeki daha büyük ortalı başlık (derlemede sıradaki kanunun adı) birimden üsttedir
+    above = [hmap[style_of(ln)] for i, _ in units[1:] for ln in rows[max(0, i - 8):i] if ln["page"] == rows[i]["page"]
+             and hmap.get(style_of(ln), 6) < base and centred(ln) and re.search(r"[^\W\d_]{3}", ln["text"])]
     base = min(base, max([1, 6 - len({rank for _, rank in units})] + [level + 1 for level in above]))
     depth = {rank: min(6, base + n) for n, rank in enumerate(sorted({rank for _, rank in units}))}
     last = min(6, max(depth.values()) + 1)
@@ -739,7 +752,7 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
             level = 0
         if level and "lv" not in ln and cur is not None and cur["level"] and prev is not None and "lv" in prev \
                 and style_of(prev) == style_of(ln) and prev["page"] == ln["page"] \
-                and not (prev["x1"] - prev["x0"] < 0.6 * width and fits(prev, ln)):
+                and not (fits(prev, ln) and (prev["x1"] - prev["x0"] < 0.6 * width or "mark" in prev or OWN_NO.match(ln["text"]))):
             level = ln["lv"] = cur["level"]      # numaralı başlığın sarılmış ikinci satırı
         dy = ln["base"] - prev["base"] if prev and prev["page"] == ln["page"] else None
         # büyük puntolu satırların aralığı da büyüktür: eşik satırın puntosuyla ölçeklenir
@@ -958,7 +971,9 @@ def prepare(args):
     toc = [t for t in doc.toc() if first <= t[2] <= last]
     hmap, stats, anchored = heading_map(kept, toc, body, overrides)
     geo = geometry(kept, body)
-    refined = refine_levels(kept, toc, dropped, {k: v for k, v in hmap.items() if v > 0}, geo, overrides)
+    levels = {k: v for k, v in hmap.items() if v > 0}
+    refined = refine_levels(kept, toc, dropped, levels, geo, overrides)
+    hmap.update(levels)
     own = collections.Counter()
     for ln in every:
         if id(ln) not in furn:

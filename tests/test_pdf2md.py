@@ -537,6 +537,41 @@ def test_list_after_the_contents(tmp):
     assert "içindekiler 48," in res and "EK-1 ZİMMET LİSTESİ" in md and all(name in md for name, _ in goods), (res, md[-900:])
 
 
+def test_short_lines_after_the_contents(tmp):
+    """İçindekilerle aynı sayfada tek başına duran sayı ("4127") ve "I" başlığı, sayfa numarası sanılıp atılmaz."""
+    def page(p, pno):
+        put(p, 290, 800, str(pno), 9)
+        if pno > 1:
+            return body(p, rows=45)
+        put(p, 72, 80, "İÇİNDEKİLER", 12, "hebo")
+        for i in range(16):
+            put(p, 72, 104 + 15 * i, f"{i + 1}. Konu başlığı {'abcdefghijklmnop'[i]} {'.' * 60} {1 + i // 3}")
+        for y, text, font in ((380, "Dosya numarası", "hebo"), (396, "4127", "helv"), (420, "I", "hebo"),
+                              (436, "GENEL AÇIKLAMALAR", "hebo")):
+            put(p, 72, y, text, 11, font)
+        body(p, top=470, rows=10)
+    _, md = converted(draw_pdf(tmp, "sayisatiri", 6, page))
+    assert "4127" in md and re.search(r"(?m)^\W*I\b", md) and "Konu başlığı" not in md, md[:500]
+
+
+def test_lists_of_tables_after_the_contents(tmp):
+    """İçindekilerin son sayfasındaki kısa tablo, şekil ve ek listeleri de içindekilerle atılır."""
+    lists = ["Kaynakça|34", "TABLOLAR", "Tablo 1. Dava sayısı|12", "Tablo 2. Sonuçlar|25", "ŞEKİLLER",
+             "Şekil 1. Yöntem|8", "Şekil 2. Dağılım|21", "EKLER", "EK 1. Anket formu|5"]
+
+    def page(p, pno):
+        if pno == 1:
+            for i in range(30):
+                put(p, 72, 104 + 20 * i, f"{i // 5 + 1}.{i % 5 + 1}. Konu başlığı {'.' * 60} {3 + i}")
+        elif pno == 2:
+            for i, (name, _, number) in enumerate(ln.partition("|") for ln in lists):
+                put(p, 72, 90 + 22 * i, f"{name} {'.' * 60} {number}" if number else name, 11, "helv" if number else "hebo")
+        else:
+            body(p, rows=45)
+    _, md = converted(draw_pdf(tmp, "listeler", 36, page))
+    assert "Tablo 1" not in md and "EKLER" not in md, md[:500]
+
+
 def test_page_number_of_a_contents_page(tmp):
     """Gövdeden iri yazılmış Romen sayfa numarası, içindekiler sayfasında da başlık olarak metne düşmez."""
     def page(p, pno):
@@ -622,6 +657,71 @@ def test_numbered_headings_stay_below_their_section(tmp):
     assert levels["BİRİNCİ BÖLÜM"] < levels["1.1. Genel bakış a"] <= levels["1.1.1. Alt konu a"], levels
 
 
+def test_sections_stay_below_their_chapter(tmp):
+    """Bütün başlıklar aynı stildeyse "1.1." "BİRİNCİ BÖLÜM"ün altındadır; kapak stilleri "1." ile "1.1."i eşitlemez."""
+    def thesis(p, pno):
+        n = (pno - 1) // 2
+        if pno % 2:
+            centre(p, 90, f"{['BİRİNCİ', 'İKİNCİ', 'ÜÇÜNCÜ'][n]} BÖLÜM", 12)
+            centre(p, 112, ["GİRİŞ", "YÖNTEM", "BULGULAR"][n], 12)
+        put(p, 72, 150, f"{n + 1}.{2 - pno % 2}. Araştırmanın amacı {'abcdef'[pno - 1]}", 12, "hebo")
+        body(p, top=175, rows=15)
+        put(p, 72, 410, f"{n + 1}.{2 - pno % 2}.1. Alt amaç {'abcdef'[pno - 1]}", 12, "hebo")
+        body(p, top=435, rows=20)
+    levels = heading_levels(converted(draw_pdf(tmp, "tez", 6, thesis))[1])
+    chapter = min(v for k, v in levels.items() if "BÖLÜM" in k)
+    assert chapter < levels["1.1. Araştırmanın amacı a"] < levels["1.1.1. Alt amaç a"], levels
+
+    def report(p, pno):
+        if pno == 1:
+            for i, size in enumerate((30, 26, 22, 18, 15)):
+                centre(p, 150 + 60 * i, ["FAALİYET RAPORU", "Hukuk Müşavirliği", "2025 Yılı", "Ankara", "Ocak"][i], size)
+            return
+        put(p, 72, 90, f"{pno - 1}. {['GİRİŞ', 'YÖNTEM', 'BULGULAR', 'SONUÇ'][pno - 2]}", 12, "hebo")
+        body(p, top=110, rows=20)
+        put(p, 72, 420, f"{pno - 1}.1. Alt konu {'abcd'[pno - 2]}", 12, "hebo")
+        body(p, top=440, rows=20)
+    files = draw_pdf(tmp, "kapakli", 5, report)
+    levels = heading_levels(converted(files)[1])
+    assert levels["1. GİRİŞ"] == levels["4. SONUÇ"] == levels["1.1. Alt konu a"] - 1, levels
+    levels = heading_levels(converted(files, "--headings", "12b=5")[1])         # elle verilen düzey değişmez
+    assert levels["1. GİRİŞ"] == levels["1.1. Alt konu a"] == 5, levels
+    levels = heading_levels(converted(files, "--headings", "15b=6")[1])
+    assert levels["Ocak"] == 6 == levels["1. GİRİŞ"] + 1, levels
+
+
+def test_roman_chapter_numbers_at_page_top(tmp):
+    """Ardışık sayfaların başındaki iri "I", "II", "III" bölüm numarasıdır, sayfa numarası değil."""
+    def page(p, pno):
+        centre(p, 90, ["I", "II", "III", "IV"][pno - 1], 13)
+        centre(p, 110, ["OLAY", "İDDİALAR", "DEĞERLENDİRME", "SONUÇ"][pno - 1], 13)
+        body(p, top=140)
+    _, md = converted(draw_pdf(tmp, "bilirkisi", 4, page))
+    assert len(re.findall(r"(?m)^#+ (?:I|II|III|IV)\b", md)) == 4, md[:300]
+
+
+def test_numbered_line_starts_its_own_heading(tmp):
+    """Uzun başlığın hemen altındaki "A. Genel Olarak" ya da "MADDE 1" ona yapışmaz."""
+    def page(p, pno):
+        put(p, 72, 90, f"{pno}. KONU {'ABCD'[pno - 1]}", 12, "hebo")
+        body(p, top=110, rows=8)
+        put(p, 72, 250, f"{pno}.1. Zamanaşımı Süresinin Başlangıcı ve Hesaplanması {'abcd'[pno - 1]}", 12, "hebo")
+        put(p, 72, 266, f"A. Genel Olarak {'abcd'[pno - 1]}", 12, "hebo")
+        body(p, top=290, rows=20)
+    levels = heading_levels(converted(draw_pdf(tmp, "ardisik", 4, page))[1])
+    assert "A. Genel Olarak a" in levels and "1.1. Zamanaşımı Süresinin Başlangıcı ve Hesaplanması a" in levels, levels
+
+    def statute(p, pno):
+        centre(p, 90, f"{['BİRİNCİ', 'İKİNCİ', 'ÜÇÜNCÜ', 'DÖRDÜNCÜ'][pno - 1]} BÖLÜM")
+        centre(p, 104, ["Amaç", "Üyelik", "Organlar", "Son Hükümler"][pno - 1])
+        for i, title in enumerate(("Yönetim kurulunun görev, yetki ve sorumlulukları", "Üyelik başvurusunun değerlendirilmesi")):
+            put(p, 72, 140 + 230 * i, title, 11, "hebo")
+            put(p, 72, 154 + 230 * i, f"MADDE {2 * pno + i - 1}", 11, "hebo")
+            body(p, top=170 + 230 * i, rows=12)
+    levels = heading_levels(converted(draw_pdf(tmp, "maddeayri", 4, statute))[1])
+    assert all(f"MADDE {n}" in levels for n in range(1, 9)), levels
+
+
 def test_numbered_items_are_not_chapters(tmp):
     """Kalın "1. Görev itirazı", "3. Hukuk Dairesi" bölüm değildir; "65. maddesi" ile süren başlık ikiye bölünmez."""
     heads = {1: ["1. UYUŞMAZLIK", "1.1. Olay"], 2: ["1.2. İddia", "EK-1 TARİFE"], 3: ["2. DEĞERLENDİRME", "2.1. Usul"],
@@ -699,6 +799,46 @@ def test_several_laws_in_one_file(tmp):
     levels = heading_levels(converted(draw_pdf(tmp, "derleme", 7, page))[1])
     law, book = levels["TÜRK MEDENİ KANUNU"], levels["BİRİNCİ KİTAP Genel Hükümler"]
     assert law == levels["TÜRK CEZA KANUNU"] < book <= levels["BİRİNCİ KISIM Kısım adı a"], levels
+
+
+def test_heading_after_a_wide_unit_name(tmp):
+    """Geniş bölüm adının hemen altındaki aynı stilde başlık, yükseltilmiş bölümün düzeyini almaz."""
+    def page(p, pno):
+        if pno == 4:                    # başlık düzeylerini dolduran iç kapak
+            for i, size in enumerate((30, 26, 22, 19, 15)):
+                centre(p, 150 + 60 * i, ["YÖNETMELİK", "Uygulama Rehberi", "Ekleriyle", "Ankara", "Ocak"][i], size)
+            return
+        centre(p, 90, f"{['BİRİNCİ', 'İKİNCİ', 'ÜÇÜNCÜ'][pno - 1]} BÖLÜM")
+        centre(p, 104, f"Amaç, Kapsam, Dayanak ve Temel İlkeler ile Tanımlar {'abc'[pno - 1]}")
+        put(p, 72, 128, f"Açıklama {'abc'[pno - 1]}", 11, "hebo")
+        body(p, top=150, rows=8)
+        for i in range(3):
+            put(p, 72, 290 + 160 * i, f"Tanımlar {'abc'[pno - 1]}{i}", 11, "hebo")
+            put(p, 72, 304 + 160 * i, f"MADDE {3 * pno + i - 2} - Bu Yönetmeliğin amacı üyelerin temel hak ve özgürlüklerini korumaktır ve")
+            body(p, top=318 + 160 * i, rows=8)
+    levels = heading_levels(converted(draw_pdf(tmp, "genisad", 4, page))[1])
+    unit = levels["BİRİNCİ BÖLÜM Amaç, Kapsam, Dayanak ve Temel İlkeler ile Tanımlar a"]
+    assert unit < levels["Açıklama a"] and unit < levels["Tanımlar a0"], levels
+
+
+def test_annex_title_does_not_lower_the_chapters(tmp):
+    """Ekteki iri ortalı örnek başlığı bölümleri madde başlıklarının düzeyine indirmez."""
+    def page(p, pno):
+        if pno == 1:
+            for i, size in enumerate((30, 26, 22, 19)):
+                centre(p, 150 + 60 * i, ["YÖNETMELİK", "Uygulama Rehberi", "Ekleriyle", "Ankara"][i], size)
+            return
+        if pno == 4:
+            centre(p, 90, "BAŞVURU FORMU ÖRNEĞİ", 15)
+            return body(p, top=120, rows=30)
+        centre(p, 90, f"{['BİRİNCİ', 'İKİNCİ', '', 'ÜÇÜNCÜ'][pno - 2]} BÖLÜM", 13)
+        centre(p, 106, f"Bölüm adı {'abcd'[pno - 2]}", 13)
+        for i in range(2):
+            put(p, 72, 140 + 230 * i, f"Tanımlar {'abcd'[pno - 2]}{i}", 11, "hebo")
+            put(p, 72, 154 + 230 * i, f"MADDE {2 * pno + i} - Bu Yönetmeliğin amacı üyelerin temel hak ve özgürlüklerini korumaktır ve")
+            body(p, top=168 + 230 * i, rows=12)
+    levels = heading_levels(converted(draw_pdf(tmp, "ekli", 5, page))[1])
+    assert levels["BİRİNCİ BÖLÜM Bölüm adı a"] < levels["Tanımlar a0"], levels
 
 
 def test_statute_units(tmp):

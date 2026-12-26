@@ -197,10 +197,12 @@ def cancel_moved(diffs, b):
         return (e for page in (d["page"], d["page"] - 1, d["page"] + 1) for e in near.get(page, ())
                 if not (all(d["whole"]) and d["whole"] == e["whole"][::-1]))
 
-    def in_number(d):                   # "5.000" ile "15.000" yer değiştirince fark yalnız "1"dir; sayının parçasıdır
+    def number(d):                      # farkın içinde durduğu sayının iki tarafta ortak kalan bölümü
         end = d["at"] + len(d["extra"])
-        return (d["miss"] + d["extra"]).isdigit() and any(re.fullmatch(r"\d|[.,]\d|\d[.,]", t) for t in (
-            b[d["at"] - 1:d["at"]], b[end:end + 1], b[end:end + 2]))
+        return re.search(r"[\d.,]*$", b[max(0, d["at"] - 20):d["at"]]).group() + re.match(r"[\d.,]*", b[end:end + 20]).group()
+
+    def exchanged(d, e):                # "5.000" ile "15.000" yer değiştirince fark yalnız "1"dir; kalanı ("5.000") aynıdır
+        return (d["miss"] + e["extra"]).isdigit() and number(d).strip(".,") == number(e).strip(".,") != ""
 
     swapped = {id(d) for d in diffs if all(d["whole"]) and any(
         d["whole"] == e["whole"][::-1] for page in (d["page"], d["page"] - 1, d["page"] + 1) for e in near.get(page, ()))}
@@ -225,7 +227,7 @@ def cancel_moved(diffs, b):
                     if m.size > size:
                         size, x, y, twin = m.size, m.a, m.b, e
             if not twin or size < 4 and (d["miss"] != twin["extra"] or d["extra"] or twin["miss"]
-                                         or in_number(d) and in_number(twin)):
+                                         or exchanged(d, twin)):
                 break
             d["parts"].append(d["miss"][x:x + size])
             d["miss"] = d["miss"][:x] + d["miss"][x + size:]
