@@ -95,7 +95,7 @@ class Document:
         # belgede alanın hazır görünümünü yeniden çizer ve yazı tipinde bulamadığı "İ", "ğ", "ı" harflerini siler.
         self._pdf.init_forms()
         self._form, self._values = self._pdf.formenv, {}
-        self._fonts, self._redraw, self._path = {}, None, path
+        self._fonts, self._redraw, self._path, self._sheet = {}, None, path, None
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 2048))
             self.truncated = b"%%EOF" not in f.read()       # PDFium yarım inmiş dosyayı da sessizce onarır
@@ -112,7 +112,15 @@ class Document:
 
     def close(self):
         with _LOCK:
+            self._drop_sheet()
             self._pdf.close()
+
+    def _drop_sheet(self):
+        """Son okunan sayfanın kopyasını kapatır. Yazı tipleri de onunla gider; adresleri yenilerine verilebilir."""
+        if self._sheet is not None:
+            self._sheet.close()
+            self._sheet = None
+            self._fonts.clear()
 
     def __del__(self):
         if hasattr(self, "_pdf"):       # kapatılmadan bırakılan belge de sırasını bekler
@@ -180,12 +188,11 @@ class Document:
             self._pdf.formenv = self._form
 
     def _load(self, number):
-        """Sayfayı açar. Form alanı, serbest metin notu ve damga sayfada görünür ama sayfa içeriğinde değildir;
-        varsa (yalnız bellekte) içeriğe katılır."""
-        page, kinds = self._open(number), set()
-        if number in self._values:
-            return page                 # daha önce okundu; içeriğe katılan alanlar artık not olarak durmaz
-        bare = self._undrawn(page) if self._form else ()
+        """Sayfayı açar. Form alanları ve notlar (damga, serbest metin) sayfada görünür ama sayfa içeriğinde değildir;
+        varsa sayfanın bellekteki kopyasında içeriğe katılırlar."""
+        self._drop_sheet()
+        page, drawn, first = self._open(number), False, number not in self._values
+        bare = self._undrawn(page) if self._form and first else ()
         if bare:                        # PDFium bunları ancak sayfa bir kez form ortamıyla açılınca tanır
             page.close()
             self._pdf[number - 1].close()
@@ -201,16 +208,23 @@ class Document:
             flags = c.FPDFAnnot_GetFlags(note)
             if flags & c.FPDF_ANNOT_FLAG_NOVIEW:        # Flatten yalnız "gizli" işaretine bakar, "ekranda gösterme"yi katardı
                 c.FPDFAnnot_SetFlags(note, flags | c.FPDF_ANNOT_FLAG_HIDDEN)
-            kinds.add(c.FPDFAnnot_GetSubtype(note))
-            values += self._value(note, i, turn) if self._form else []
+            if first:
+                values += self._value(note, i, turn)
+            # görünümü olan her not ekranda çizilir, türü ne olursa olsun; açılır pencereyi Flatten kendisi atlar
+            drawn |= c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) > 2
             c.FPDFPage_CloseAnnot(note)
-        if kinds & {c.FPDF_ANNOT_WIDGET, c.FPDF_ANNOT_FREETEXT, c.FPDF_ANNOT_STAMP}:
-            box = page.get_bbox()       # Flatten, sayfa ağacından miras alınan kutuyu görmez, Letter sayar
+        if drawn:
+            # Flatten sayfanın sözlüğünü değiştirir: ağaçtan miras alınan yazı tiplerini ve kutuyu örter, sayfaların
+            # ortak kullandığı içeriğe yazar. Kopyada miras alınanlar sayfanın kendisindedir, ortak olan da ayrılır.
+            box = page.get_bbox()
+            self._sheet = _single(self._pdf, number - 1)
+            page.close()
+            page = self._sheet[0]
             page.set_mediabox(*box)
             page.set_cropbox(*box)
             c.FPDFPage_Flatten(page.raw, c.FLAT_NORMALDISPLAY)
             page.close()
-            page = self._open(number)
+            page = self._sheet[0]
         return page
 
     def _stale(self):
@@ -236,12 +250,21 @@ class Document:
     def _value(self, note, i, turn):
         """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri, _read'in verdiği harfler biçiminde."""
         form, unseen = self._form, c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW
-        if c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET or c.FPDFAnnot_GetFlags(note) & unseen \
-                or c.FPDFAnnot_GetFormFieldType(form, note) not in TEXT_FIELDS \
-                or c.FPDFAnnot_GetFormFieldFlags(form, note) & 1 << 13:
+        free = c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_FREETEXT        # görünümsüzse metni Contents'tedir
+        if c.FPDFAnnot_GetFlags(note) & unseen or not free and (not form or c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET):
             return []
+        # Fields'te yazılı olmayan alanın türünü PDFium bilmez (-1). Değeri dizgeyse metin ya da seçim alanıdır; sayfa form
+        # ortamıyla açılsa türü öğrenilirdi, ama PDFium o zaman düğme yazılarını da yeniden çizip "ı", "ş", "ğ"yi silerdi.
+        lost = not free and c.FPDFAnnot_GetFormFieldType(form, note) == -1 and self._stale() \
+            and c.FPDFAnnot_GetValueType(note, b"V") == c.FPDF_OBJECT_STRING
+        if not free and not lost and c.FPDFAnnot_GetFormFieldType(form, note) not in TEXT_FIELDS:
+            return []
+        bits = ctypes.c_float()
+        if not free and (c.FPDFAnnot_GetNumberValue(note, b"Ff", bits) and int(bits.value) if lost
+                         else c.FPDFAnnot_GetFormFieldFlags(form, note)) & 1 << 13:
+            return []                   # parola alanı
         drawn = re.search(r"T[jJ]\b|[)>]\s*['\"]|/\S+\s+Do\b", _string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL))
-        if drawn and not self._stale():
+        if drawn and (free or not self._stale()) or free and c.FPDFAnnot_HasKey(note, b"AP"):
             return []
         rect = c.FS_RECTF()
         c.FPDFAnnot_GetRect(note, rect)
@@ -252,11 +275,12 @@ class Document:
         points = re.search(r"(\d*\.?\d+|\d+\.)\s+Tf\b", _string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
         points = float(points[1]) if points else 0
         # V seçeneğin kodudur ("34"); görünen, adıdır. Liste kutusunda seçili olanla birlikte kutuya sığanlar görünür.
-        listed = c.FPDFAnnot_GetFormFieldType(form, note) == c.FPDF_FORMFIELD_LISTBOX
-        options = [k for k in range(c.FPDFAnnot_GetOptionCount(form, note))
+        listed = not free and c.FPDFAnnot_GetFormFieldType(form, note) == c.FPDF_FORMFIELD_LISTBOX
+        options = [k for k in range(0 if free or lost else c.FPDFAnnot_GetOptionCount(form, note))
                    if c.FPDFAnnot_IsOptionSelected(form, note, k) or listed and (k + 1) * (points or 10) <= high]
         rows = [_string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, k, *to)) for k in options] \
-            or _string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines()
+            or (_string(c.FPDFAnnot_GetStringValue, note, b"Contents" if free else b"V") if free or lost
+                else _string(c.FPDFAnnot_GetFormFieldValue, form, note)).splitlines()
         rows = [row for row in rows if row.strip()]
         if drawn:                       # eskimiş görünüm; alan boşaltılmışsa da eski değer sayfaya girmez
             c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
@@ -292,8 +316,7 @@ class Document:
 
     @_guarded
     def save_visible(self, path):
-        """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner.
-        Kutusu sayfada değil sayfa ağacında yazılı belgenin kesilip kesilmediği bilinemez, onun da kopyası yazılır."""
+        """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner."""
         cropped, copy = False, pdfium.PdfDocument(self._path)       # okunan sayfalar bellekte değişmiştir
         try:
             for index in range(len(copy)):
@@ -302,12 +325,19 @@ class Document:
                 except pdfium.PdfiumError:
                     continue
                 box, sheet = page.get_bbox(), [ctypes.c_float() for _ in range(4)]
-                known = c.FPDFPage_GetMediaBox(page.raw, *sheet)        # sayfa ağacından miras alınan kutuyu vermez
-                if not known or any(abs(a - b.value) > 0.5 for a, b in zip(box, sheet)):
+                known = c.FPDFPage_GetMediaBox(page.raw, *sheet)
+                if not known:           # kutu sayfa ağacındadır; PDFium onu sayfanın kopyasına yazar
+                    single = _single(copy, index)
+                    leaf = single[0]
+                    # PDFium kutuyu ağaçta bulamazsa Letter sayar. Sayfaya dokunulmaz: başvuru metni bu yanlışı
+                    # paylaşırsa Letter'ın dışında kalan satırların kaybı görünmez.
+                    known = c.FPDFPage_GetMediaBox(leaf.raw, *sheet) and leaf.get_bbox() == box
+                    single.close()
+                if known and any(abs(a - b.value) > 0.5 for a, b in zip(box, sheet)):
                     page.set_mediabox(*box)
                     cropped = True
-            if cropped:
-                copy.save(path)
+            if cropped:                 # şifreli belgenin kopyası şifresiz yazılır; PDFium kimi kopyada anahtarı yitirir
+                copy.save(path, flags=c.FPDF_REMOVE_SECURITY)
         finally:
             copy.close()
         return cropped
@@ -439,6 +469,13 @@ class Document:
                 out.append((ch, place))
                 spots[ch[0]].append(ch)
         return out
+
+
+def _single(pdf, index):
+    """Sayfanın tek sayfalık belge olarak kopyası; sayfa ağacından miras alınanlar sayfanın kendisine yazılır."""
+    single = pdfium.PdfDocument.new()
+    single.import_pages(pdf, [index])
+    return single
 
 
 class _View:

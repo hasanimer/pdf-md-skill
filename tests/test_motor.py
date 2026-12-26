@@ -16,11 +16,8 @@ import karsilastir                                                              
 import pdfmotor                                                                                 # noqa: E402
 
 
-def raw_pdf(path, content, font, extra=()):
-    """Tek sayfalık PDF'i nesne nesne yazar: yazı tipi sözlüğü ve içerik akışı olduğu gibi."""
-    objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
-               "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
-               f"<</Length {len(content)}>>\nstream\n{content}\nendstream", font, *extra]
+def written(path, objects):
+    """PDF'i nesne nesne yazar; objects 1. nesneden başlayarak gövdeleridir, birincisi katalogdur."""
     out, offsets = "%PDF-1.4\n", []
     for i, body in enumerate(objects, 1):
         offsets.append(len(out))
@@ -31,6 +28,18 @@ def raw_pdf(path, content, font, extra=()):
     with open(path, "w", encoding="latin-1") as f:
         f.write(out)
     return path
+
+
+def flow(content, entries=""):
+    return f"<<{entries}/Length {len(content)}>>\nstream\n{content}\nendstream"
+
+
+def raw_pdf(path, content, font, extra=()):
+    """Tek sayfalık PDF'i nesne nesne yazar: yazı tipi sözlüğü ve içerik akışı olduğu gibi."""
+    return written(path, [
+        "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        flow(content), font, *extra])
 
 
 def drawn(tmp, draw, pages=1, finish=None):
@@ -254,6 +263,90 @@ def test_stale_or_unseen_form_appearance(tmp):
     stale = "/NeedAppearances true"
     assert form_pdf(tmp, field % "", extra=old, form=stale) == []
     assert [t for t, _ in form_pdf(tmp, field % "YENI", extra=old, form=stale)] == ["YENI"]
+    # forma yazılmamış alanın türünü PDFium bilmez; değeri yine de eski görünümün yerine geçer
+    empty = [flow("/Tx BMC EMC", "/Type/XObject/Subtype/Form/BBox[0 0 200 22]")]
+    for shape in (old, empty):
+        assert [t for t, _ in form_pdf(tmp, field % "YENI", listed=False, extra=shape, form=stale)] == ["YENI"], shape
+    assert "YENI" not in str(form_pdf(tmp, field % "YENI" + "/Ff 8192", listed=False, extra=old, form=stale))    # parola
+
+
+TURKISH = ("<</Type/Font/Subtype/Type1/BaseFont/%s/Encoding<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences"
+           "[208/Gbreve 221/Idotaccent/Scedilla 240/gbreve 253/dotlessi/scedilla]>>>>")
+
+
+def noted_pages(path, notes, tree="", page="/Resources<</Font<</F1 3 0 R>>>>", contents=None, fonts=("Helvetica",), kids=None,
+                extra=()):
+    """Her sayfasında bir not olan belge. notes: not sözlükleri; tree ve page: sayfa ağacına ve sayfalara yazılanlar;
+    contents: sayfaların ortak kullandığı içerik nesnesi. 3. nesne yazı tipi, 4. notların görünümü, 5. onun içeriğidir."""
+    first, n = 6 + len(fonts), len(notes)
+    text = "BT /F1 11 Tf 72 700 Td (Davac\xfd vekili %s say\xfdl\xfd karar\xfdn bozulmas\xfdn\xfd istemi\xfetir.) Tj ET"
+    objects = ["<</Type/Catalog/Pages 2 0 R>>",
+               f"<</Type/Pages/Count {n}/MediaBox[0 0 595 842]{tree}/Kids[" + (kids or " ".join(
+                   f"{first + 3 * i} 0 R" for i in range(n))) + "]>>",
+               TURKISH % fonts[0], flow("BT /F1 11 Tf 2 6 Td (Damga) Tj ET",
+                                          "/Type/XObject/Subtype/Form/BBox[0 0 200 22]/Resources<</Font<</F1 3 0 R>>>>"),
+               contents or "null", *(TURKISH % name for name in fonts)]
+    for i, note in enumerate(notes):
+        at = first + 3 * i
+        own = page.replace("3 0 R", f"{6 + i % len(fonts)} 0 R") if len(fonts) > 1 else page
+        objects += [f"<</Type/Page/Parent 2 0 R{own}/Contents {5 if contents else at + 1} 0 R/Annots[{at + 2} 0 R]>>",
+                    flow(text % (i + 1)), f"<</Type/Annot/F 4/Rect[72 400 272 422]{note}>>"]
+    return written(path, [*objects, *extra])
+
+
+def all_texts(path, order=None):
+    """Sayfa numarası -> metinleri; sayfalar order sırasıyla okunur."""
+    with pdfmotor.Document(path) as doc:
+        return {n: texts(doc.page(n)) for n in order or range(1, len(doc) + 1)}
+
+
+STAMP = "/Subtype/Stamp/AP<</N 4 0 R>>"
+
+
+def test_notes_do_not_disturb_inherited_resources(tmp):
+    """Yazı tipleri sayfa ağacında yazılıysa sayfaya damga katılınca sayfanın kendi "ı", "ş" harfleri bozulmaz."""
+    path = os.path.join(tmp, "miras.pdf")
+    noted_pages(path, [STAMP] * 2, tree="/Resources<</Font<</F1 3 0 R>>>>", page="")
+    for order in (None, (2, 1, 2)):
+        got = all_texts(path, order)
+        assert got == {n: [f"Davacı vekili {n} sayılı kararın bozulmasını istemiştir.", "Damga"] for n in (1, 2)}, got
+
+
+def test_notes_keep_the_font_names(tmp):
+    """Damgalı sayfalar tek tek kopyalanıp kapatılır; kapanan sayfanın yazı tipi sonrakine karışmaz."""
+    fonts, path = ("Helvetica", "Times-Bold", "Courier"), os.path.join(tmp, "tipler.pdf")
+    noted_pages(path, [STAMP] * 24, fonts=fonts)
+    with pdfmotor.Document(path) as doc:
+        got = [doc.page(n).pieces[0]["spans"][0]["font"] for n in range(1, 25)]
+    assert got == [fonts[i % 3] for i in range(24)], got
+
+
+def test_notes_stay_on_their_own_page(tmp):
+    """Sayfalar aynı içerik dizisini paylaşsa ya da aynı sayfa iki kez geçse de alanın değeri yalnız kendi sayfasına girer."""
+    path, body = os.path.join(tmp, "ortak.pdf"), "Davacı vekili 1 sayılı kararın bozulmasını istemiştir."
+    names = [f"/Subtype/FreeText/DA(/Helv 11 Tf)/Contents(Taraf {n})" for n in (1, 2, 3)]
+    first = 7
+    for notes, own in ((names, ["Taraf 1", "Taraf 2", "Taraf 3"]), ([STAMP] * 3, ["Damga"] * 3)):
+        noted_pages(path, notes, contents=f"[{first + 1} 0 R]")
+        for order in ((1, 2, 3), (3, 2, 1, 3)):
+            got = all_texts(path, order)
+            assert got == {n: [body, own[n - 1]] for n in (1, 2, 3)}, (order, got)
+    noted_pages(path, names[:2], kids="7 0 R 7 0 R")
+    assert all_texts(path) == {1: [body, "Taraf 1"], 2: [body, "Taraf 1"]}, all_texts(path)
+
+
+def test_drawn_notes_are_read_whatever_their_kind(tmp):
+    """Ekranda çizilen her notun yazısı okunur; görünümü kaydedilmemiş serbest notunki de. Açılır pencere ve gizli not okunmaz."""
+    path, shape = os.path.join(tmp, "notlar.pdf"), "/AP<</N 4 0 R>>"
+    kinds = {"Watermark": "Damga", "Line": "Damga", "Square": "Damga", "Redact": "Damga", "Popup": None}
+    noted_pages(path, [f"/Subtype/{kind}{shape}" for kind in kinds])
+    got = all_texts(path)
+    assert [page[1:] for page in got.values()] == [[t] if t else [] for t in kinds.values()], got
+    free = "/Subtype/FreeText/DA(/Helv 11 Tf)/Contents<" + "\ufeffKarşı oy yazısı, İstanbul".encode("utf-16-be").hex() + ">"
+    blank = flow("0 0 200 22 re S", "/Type/XObject/Subtype/Form/BBox[0 0 200 22]")       # yalnız çerçeve çizen görünüm
+    noted_pages(path, [free, free + "/F 2", free + shape, free + "/AP<</N 19 0 R>>"], extra=[blank])
+    got = all_texts(path)
+    assert [page[1:] for page in got.values()] == [["Karşı oy yazısı, İstanbul"], [], ["Damga"], []], got
 
 
 def test_space_at_line_end(tmp):
@@ -334,6 +427,33 @@ def test_visible_copy_of_an_inherited_box(tmp):
     with pdfmotor.Document(drawn(tmp, lambda page: page.insert_text((72, 20), "kesilecek"), finish=inherit)) as doc:
         assert doc.save_visible(copy)
     assert tuple(pymupdf.open(copy)[0].mediabox) == (0, 0, 612, 792), pymupdf.open(copy)[0].mediabox
+
+
+def test_unresolved_box_is_left_alone(tmp):
+    """PDFium'un sayfa ağacında bulamadığı kutu Letter sayılır; kopya buna göre kesilirse üst satırların kaybı görünmez olurdu."""
+    copy = os.path.join(tmp, "kopya.pdf")
+    for page in ("/Parent 2 0 R", "/Parent 2 0 R/MediaBox null", "", "/Parent 2 0 R/MediaBox null/CropBox[0 0 595 842]"):
+        path = written(os.path.join(tmp, "kutu.pdf"), [
+            "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 595 842]>>",
+            f"<</Type/Page{page}/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+            flow("BT /F1 11 Tf 72 812 Td (ust satir) Tj 0 -112 Td (govde) Tj ET"), HELV])
+        with pdfmotor.Document(path) as doc:
+            assert not doc.save_visible(copy) and not os.path.exists(copy), page
+
+
+def test_visible_copy_of_an_encrypted_document(tmp):
+    """Parolasız açılan şifreli belgenin görünen kopyası da okunur."""
+    doc = pymupdf.open()
+    for n in range(3):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), f"sayfa {n} metni")
+        page.set_cropbox(pymupdf.Rect(30, 40, 565, 802))
+    path, copy = os.path.join(tmp, "sifreli.pdf"), os.path.join(tmp, "kopya.pdf")
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="sahip", user_pw="")
+    with pdfmotor.Document(path) as doc:
+        assert doc.save_visible(copy)
+    assert "Encrypt" not in pathlib.Path(copy).read_bytes().decode("latin-1")
+    assert all_texts(copy) == {n + 1: [f"sayfa {n} metni"] for n in range(3)}, all_texts(copy)
 
 
 def test_grids(tmp):
@@ -446,6 +566,63 @@ def test_lost_line_end_hyphen_is_seen():
         assert not karsilastir.compare(orders, {}, good, dehyph=dehyph)["diffs"]
         r = karsilastir.compare(orders, {}, good.replace("220-221", "220221"), dehyph=dehyph)
         assert [(d["miss"], d["extra"]) for d in r["diffs"]] == [("-", "")] and r["loss"] == 1, r["diffs"]
+
+
+def test_hyphen_dropped_inside_a_raw_line():
+    """Aralığı açılmış satırı okuma sırası kipi böler ve tiresini siler; tire doğru çıktıda fark değildir, silinirse farktır."""
+    head = "Karar başlığı sonradan yazılmış"
+    raw = [(1, "\n".join(LINES[:20] + ["bakınız https://eur- lex.europa.eu/legal içeriği"] + LINES[20:40] + [head]))]
+    layout = [(1, "\n".join([head] + LINES[:20] + ["bakınız https://eur", "lex.europa.eu/legal içeriği"] + LINES[20:40]))]
+    good = karsilastir.clean("\n".join([head] + LINES[:20] + ["bakınız https://eur-lex.europa.eu/legal içeriği"] + LINES[20:40]))
+    r = karsilastir.compare([raw, layout], {}, good)
+    assert not r["diffs"] and not r["moved"] and r["hyphens"] == 1, r
+    r = karsilastir.compare([raw, layout], {}, good.replace("eur-lex", "eurlex"))
+    assert [(d["miss"], d["extra"]) for d in r["diffs"]] == [("-", "")], r["diffs"]
+
+
+def test_lost_hyphen_of_repeated_text():
+    """Aynı kalıp başka sayfada tiresiyle geçse de, tire belgenin ilk ya da son sözünde olsa da kaybı görünür."""
+    def orders(*pages):
+        raw = [(n, "\n".join(lines)) for n, lines in enumerate(pages, 1)]
+        return [raw, [(n, re.sub("-\n", "\n", text)) for n, text in raw]]
+    rule = ["kararın HMK m. 297-", "298 uyarınca gerekçeli olarak yazılması gerekir"]
+    pages = [LINES[40 * n:40 * n + 20] + rule + LINES[40 * n + 20:40 * n + 40] for n in range(3)]
+    good = karsilastir.clean("".join("".join(p) for p in pages))
+    assert not karsilastir.compare(orders(*pages), {}, good)["diffs"]
+    for n in range(3):
+        parts = good.split("297-298")
+        bad = "297-298".join(parts[:n + 1]) + "297298" + "297-298".join(parts[n + 1:])
+        r = karsilastir.compare(orders(*pages), {}, bad)
+        assert [(d["page"], d["miss"], d["extra"]) for d in r["diffs"]] == [(n + 1, "-", "")], (n, r["diffs"])
+    lines = ["m. 5-", "6 hükümleri"] + LINES[:30] + ["bakınız İİK m. 67-", "68/a."]
+    good = karsilastir.clean("".join(lines))
+    assert not karsilastir.compare(orders(lines), {}, good)["diffs"]
+    for old, new in (("m.5-6", "m.56"), ("67-68", "6768")):
+        r = karsilastir.compare(orders(lines), {}, good.replace(old, new))
+        assert [(d["miss"], d["extra"]) for d in r["diffs"]] == [("-", "")], (old, r["diffs"])
+
+
+def test_spaced_dash_at_a_line_end_is_not_a_joined_word():
+    """--dehyphenate yalnız harfe bitişik tireyi birleştirir; satır sonundaki ara tiresi silinirse farktır."""
+    lines = LINES[:20] + ["davalının savunması -", "özellikle tanık beyanları karşısında - yerinde görül-", "memiştir"] + LINES[20:40]
+    raw = [(1, "\n".join(lines))]
+    layout = [(1, re.sub("-\n", "\n", raw[0][1]))]
+    good = karsilastir.clean("".join(lines).replace("görül-", "görül"))
+    for orders in ([raw], [raw, layout]):
+        assert not karsilastir.compare(orders, {}, good, dehyph=True)["diffs"], len(orders)
+        r = karsilastir.compare(orders, {}, good.replace("savunması-", "savunması"), dehyph=True)
+        assert [(d["miss"], d["extra"]) for d in r["diffs"]] == [("-", "")], (len(orders), r["diffs"])
+
+
+def test_page_end_hyphen_glued_to_the_page_number():
+    """Okuma sırası kipi sayfa sonundaki tireyi silip sayfa numarasını ona yapıştırır: doğru çıktıda fark yoktur."""
+    head, end = "KARAR DERGİSİ 2015-2020", "bu yöndeki İİK m. 110-"
+    raw = [(n, "\n".join([head, head] + LINES[30 * n:30 * n + 20] + [end, str(n)])) for n in (1, 2, 3)]
+    layout = [(n, "\n".join([head] + LINES[30 * n:30 * n + 20] + [end[:-1] + str(n)])) for n in (1, 2, 3)]
+    dropped = {n: [{"t": head, "k": "kenar", "top": True, "p": n}, {"t": str(n), "k": "kenar", "top": False, "p": n}] for n in (1, 2, 3)}
+    good = karsilastir.clean("".join("".join(LINES[30 * n:30 * n + 20] + [end]) for n in (1, 2, 3)))
+    r = karsilastir.compare([raw, layout], dropped, good)
+    assert not r["diffs"], r["diffs"]
 
 
 def test_paragraph_overwritten_by_its_neighbour():
@@ -674,9 +851,9 @@ def test_broken_page_is_reported(tmp):
 
 
 def test_markdown_is_stripped_without_losing_text():
-    md = "---\ntitle: \"x\"\n---\n\n# Baş*lık*\n\n5 \\* 3 = 15 ve madde 5<sup>2</sup> \\[not]\n"
+    md = "---\ntitle: \"x\"\n---\n\n# Baş*lık*\n\n5 \\* 3 = 15 ve madde 5<sup>2</sup> \\[not]\n\n## - KARAR -\n\n- madde\n"
     got = karsilastir.clean(karsilastir.md_plain(md, False, False))
-    assert got == "Başlık5*3=15vemadde52[not]", got
+    assert got == "Başlık5*3=15vemadde52[not]-KARAR-madde", got      # başlığın kendi tiresi liste imi değildir
 
 
 if __name__ == "__main__":
