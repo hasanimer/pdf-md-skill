@@ -61,6 +61,7 @@ Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` ta
 
 - OCR yapmaz: metin katmanı olmayan taramadan metin çıkmaz.
 - Okuma sırası, sütun, paragraf ve tablo hücresi çıkarmaz; bunları konumlardan siz kurarsınız.
+- Arapça ve İbranice gibi sağdan sola yazıların harflerini okuma sırasına koymaz; parçalar soldan sağa, sayfada göründüğü gibi gelebilir.
 - Parolalı belgeyi açmaz.
 - ActualText etiketinde (metnin PDF'e yazılmış asıl yazımı) başka harflerle birlikte duran U+FFFF üstü harfi (`𝑥`, emoji) atlar.
 - PDFium aynı anda tek iş parçacığında çalışır. Motor iş parçacıklarını sıraya sokar; hızlanmak için işi süreçlere bölün. Aynı süreçte `pypdfium2`'yi doğrudan da kullanıyorsanız bu sıra onu kapsamaz.
@@ -76,7 +77,7 @@ Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFiu
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
 - Pass `grids=True` to either method to count ruled tables in `page.grids`; otherwise it is 0.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
-- No OCR, no reading order, columns, paragraphs or table cells, no password-protected files. Characters above U+FFFF are skipped when an ActualText tag mixes them with other text.
+- No OCR, no reading order, columns, paragraphs or table cells, no password-protected files. Right-to-left text (Arabic, Hebrew) is not put into reading order. Characters above U+FFFF are skipped when an ActualText tag mixes them with other text.
 - PDFium is not thread-safe. Calls through `pdfmotor` are serialised; use processes for speed.
 
 Docstrings and error messages are in Turkish. The interface may change before 1.0.

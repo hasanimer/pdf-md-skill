@@ -90,6 +90,7 @@ Paragraf sınırları, başlık düzeyleri ve sözcük arası boşluklar sezgise
 - Birkaç paragrafın tek blokta birleşmesi: öbür kipleri dene.
 - Cümle ortasına girmiş dipnot: beklenen davranıştır (dipnot sayfasındaki yerinde kalır), düzeltme gerekmez.
 - Başlık olmuş gövde satırı ya da gövdede kalmış başlık: `--headings`.
+- Arapça ya da İbranice alıntı: harfler ters ya da karışık sırada çıkabilir, `verify` bunu her zaman göstermez. PDF'in o sayfasından denetle, gerekirse elle düzelt ve teslimde söyle.
 - Yapışık sözcükler ya da tek sözcüklük paragraflar: betik hatasıdır, kullanıcıya bildir.
 
 Seçenek değiştirdiysen 3–4. adımları yinele.

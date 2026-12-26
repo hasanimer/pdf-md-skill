@@ -1,98 +1,219 @@
 # pdf-md
 
-Claude Code skill'i: metin katmanlı, tek sütunlu PDF'leri başlık hiyerarşili Markdown'a çevirir ve çıktıyı kaynak metinle karakter karakter doğrular. Metin çıkarma motoru ücretsiz, serbest lisanslıdır ve skill'den bağımsız da kullanılabilir.
+[![test](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml) [![lisans: MIT](https://img.shields.io/badge/lisans-MIT-blue.svg)](LICENSE)
 
-*A Claude Code skill that converts text-layer, single-column PDFs into Markdown with a heading hierarchy, then verifies the output character by character against an independent text extraction. It ships its own permissively licensed text extraction engine, built on PDFium. The documentation and the tool's messages are in Turkish.*
+**Doğrulanabilir PDF → Markdown dönüştürücü.** `convert` komutu PDF'in metnini Markdown'a, yani başlıkları `#` ile işaretlenmiş düz metne çevirir. Ayrı bir komut olan `verify` bu metni kaynak PDF'le karakter karakter karşılaştırır ve farkları sayfasıyla gösterir.
 
-- `SKILL.md` — ajanın izlediği adımlar (yokla → yolu seç → dönüştür → doğrula → gözle denetle → teslim et)
-- `scripts/pdf2md.py` — `probe`, `convert`, `verify` alt komutları; `uv run` ile çalışır
-- `scripts/pdfmotor.py` — metin çıkarma motoru: PDF sayfası → konumlu, punto ve kalınlık bilgili satır parçaları; `pyproject.toml` onu `pdfmotor` adıyla paketler
-- `scripts/karsilastir.py` — `verify`ın karşılaştırması: eksik, fazla ve yeri değişmiş metni sayfasıyla bulur
-- `tests/` — örnek PDF'lerini kendisi üreten testler
+- **PDFium ile dönüştürür.** Metni, Chrome'un da kullandığı PDFium'un üstüne kurulu kendi motoruyla okur. Başlıkları, paragrafları ve dipnotları yazı tipinden ve konumdan tahmin eder.
+- **Poppler ile bağımsız doğrular.** Aynı PDF'i, dönüştürmede hiç kullanılmayan ikinci bir motorla yeniden okur ve iki metni karşılaştırır.
+- **Farkı sayfa sayfa gösterir.** Eksik, fazla ve yeri değişmiş metni yazar; bilerek attığı üstbilgi, altbilgi ve sayfa numaralarını da ayrıca listeler.
 
-## Gereksinimler
+Mevzuat, karar derlemesi, tez ve rapor gibi uzun Türkçe metinler için geliştirildi. Bilgisayarınızda, komut satırından çalışır; araç belgeyi hiçbir yere göndermez ([Claude Code ile kullanım](#claude-code-ile-isteğe-bağlı) bunun dışındadır).
 
-- [uv](https://docs.astral.sh/uv/) — betiği çalıştırır; Python'u (3.10+) ve tek bağımlılığı (`pypdfium2`, yaklaşık 9 MB) kendisi kurar.
-- `pdftotext` (poppler) — önerilir. `verify` çıktıyı onunla, yani dönüştürmede kullanılmayan ikinci bir motorla karşılaştırır. Yoksa yerleşik motora düşer; bu bağımsız bir denetim olmadığından sonuç en çok `KABUL EDİLEBİLİR` olur.
+**Bilmeniz gereken iki sınır:** Taranmış, yani sayfaları resim olan PDF'leri okuyamaz (OCR yapmaz); tek sütunlu belgeler içindir ([hangi belgeler?](#hangi-belgeler-için)). Doğrulama metnin eksiksizliğini ölçer, başlıkların doğru seçilip seçilmediğini ölçmez; onlara siz bakarsınız.
 
-```bash
-brew install uv poppler
-```
+[Hızlı başlangıç](#hızlı-başlangıç) · [Fark raporu](#fark-raporu) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Sınırlar](#bilinen-sınırlar) · [English](#english)
 
-Debian/Ubuntu'da `poppler-utils` paketi; uv için [kurulum sayfası](https://docs.astral.sh/uv/getting-started/installation/).
+## Hızlı başlangıç
 
-## Kurulum
+Önce git, uv ve Poppler'ı [kurun](#kurulum), sonra depoyu indirin:
 
 ```bash
-git clone https://github.com/hasanimer/pdf-md-skill ~/.claude/skills/pdf-md
+git clone https://github.com/hasanimer/pdf-md-skill
 ```
 
-Claude Code'da "şu PDF'i Markdown'a çevir" demek yeterlidir; skill kendiliğinden devreye girer.
+```bash
+cd pdf-md-skill
+```
 
-## Elle kullanım
+Belgenin uygun olup olmadığına bakın. `belge.pdf` yerine kendi dosyanızın yolunu yazın; adında boşluk varsa tırnak içine alın (`"Yargıtay Kararı 2024.pdf"`):
 
 ```bash
 uv run scripts/pdf2md.py probe belge.pdf
 ```
 
+Dönüştürün. Çıktı, bulunduğunuz klasörde `belge-md/belge.md` olur; dosya PDF'in adını taşır:
+
 ```bash
-uv run scripts/pdf2md.py convert belge.pdf belge-md --split-level 2
+uv run scripts/pdf2md.py convert belge.pdf belge-md
 ```
+
+Doğrulayın; dönüştürme bunu kendiliğinden yapmaz:
 
 ```bash
 uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 ```
 
-- `probe` belgenin yapısını raporlar: başlık adayları ve önerilen düzeyleri, atılacak üst/altbilgiler, uyarılar ve `UYGUN` / `UYGUN DEĞİL` sonucu.
-- `convert` klasöre `belge.md` ile `belge.rapor.json` yazar; `--split-level` verilirse `00-icindekiler.md` ve `bolumler/` altında bölüm dosyaları da üretir. Yeniden koşuda yalnız kendi yazdığı eski bölüm dosyalarını siler.
-- `verify` Markdown'ı PDF'ten bağımsız çıkarılmış metinle karşılaştırır: `TAM EŞLEŞME`, `KABUL EDİLEBİLİR`, `SIRA FARKI` ya da `BAŞARISIZ`. Çıkış kodu ilk ikisinde 0, ötekilerde 1'dir. Her farkı sayfası ve çevresiyle gösterir.
+GDPR'nin 88 sayfalık PDF'inden çıkan Markdown'ın bir bölümü:
 
-Tüm seçenekler: `probe --help`, `convert --help`, `verify --help`.
+```markdown
+*Article 33*
 
-## Motor
+### Notification of a personal data breach to the supervisory authority
 
-Dosya biçimini (sıkıştırma, şifreleme, yazı tipleri, bozuk dosyanın onarımı) Google'ın PDFium'u çözer. `pdfmotor.py` onun üstünde şunları yapar:
+1\. In the case of a personal data breach, the controller shall without undue delay and,
+where feasible, not later than 72 hours after having become aware of it, notify …
+```
 
-- harfleri taban çizgisine ve boşluklara göre satır parçalarına toplar; punto, kalın ve italik bilgisini harf düzeyinde verir,
-- PDFium'un bıraktığı eksikleri giderir: gömülü olmayan yazı tiplerinde sessizce kaybolan `İ`, `ş`, `ğ` harfleri, satır sonu tiresi ve yumuşak tire ayrımı, satır sonu boşluğu, iki yarım kod olarak gelen matematik harfleri,
-- doldurulmuş form alanlarını ve sayfaya yazılmış notları da sayfanın metni olarak okur,
-- görünmez OCR katmanını, döndürülmüş metni, görselleri ve çizgili tabloları bildirir.
+## Fark raporu
 
-Başka bir projede yalnız motoru kullanmak için:
+Yukarıdaki dosyada iki sayıyı bilerek bozunca (`72 hours` → `27 hours`, `20 000 000 EUR` → `20 000 EUR`) `verify` ikisini de bulur. Çıktı kısaltılmıştır:
+
+```text
+Karşılaştırma motoru: pdftotext | sayfa 1–88
+Karakter (boşluksuz) : PDF 295592 | MD 295589
+Bilerek atılan, karşılaştırma dışı: üst/altbilgi 88 satır / 4391 karakter
+  üst/altbilgi: '#.#.# EN Official Journal of the European Union L #/#'×44 …
+PDF'te olup MD'de olmayan : 2 yer, 5 karakter
+MD'de olup PDF'te olmayan : 1 yer, 2 karakter
+  s. 17: …and,wherefeasible,notlaterthan▶ EKSİK [2] 72 FAZLA [2] 27
+  s. 83: …toadministrativefinesupto20000▶ EKSİK [3] 000
+Sonuç: KABUL EDİLEBİLİR (her farkı ve uyarıyı oku, açıkla) — fark oranı %0.0024
+```
+
+`EKSİK` PDF'te olup Markdown'da olmayan, `FAZLA` Markdown'da olup PDF'te olmayan, `YERİ FARKLI` iki tarafta da bulunup sırası değişmiş metindir. `▶` farkın yerini, köşeli ayraç kaç karakter olduğunu gösterir. Boşluklar karşılaştırılmadığı için metin bitişik yazılır. Bilerek atılan satırlarda `#`, değişen rakamın yerini tutar.
+
+| Sonuç | Anlamı | Ne yapmalı |
+|---|---|---|
+| `TAM EŞLEŞME` | Metinde fark yok, uyarı yok | Atılan satırların listesine, başlıklara ve belgedeki görsellere göz atın |
+| `KABUL EDİLEBİLİR` | Az fark ya da bir uyarı var | Farkların **hepsini** okuyun |
+| `SIRA FARKI` | Metnin %2'den çoğu başka sırada; belge çok sütunlu olabilir | Sırayı gözle denetleyin, `EKSİK` ve `FAZLA` satırlarını da okuyun |
+| `BAŞARISIZ` | Fark çok ya da uzun | Nedenini bulmadan çıktıyı kullanmayın |
+
+**`KABUL EDİLEBİLİR` "sorun yok" demek değildir.** Sonuç fark oranına göre verilir ve tek bir rakamın değişmesi oranı çok az oynatır: yukarıdaki örnekte para cezası bin kat küçülmüştür.
+
+**Liste kısaltılmış olabilir.** `verify` her türden yalnız en büyük 8 farkı yazar; tek rakamlık fark bu listeye giremeyebilir. Sonda `… fark daha var` yazıyorsa komutu orada verilen `--show` sayısıyla yeniden çalıştırın.
+
+**Doğrulama neyi ölçmez?** Başlık düzeylerini, paragraf sınırlarını, sözcük arası boşlukları ve bilerek atılan satırların doğru seçilip seçilmediğini. Görsellerin içindeki yazıyı da görmez: sayfaya resim olarak yapıştırılmış bir tablo ya da kaşe Markdown'a geçmez, sonuç yine `TAM EŞLEŞME` olabilir. Bunlara gözle bakmak gerekir.
+
+Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1'dir.
+
+## Hangi belgeler için
+
+| Belge | Durum |
+|---|---|
+| Bilgisayarda hazırlanmış (taranmamış), tek sütunlu PDF | Uygundur |
+| Taranmış, metni seçilemeyen PDF | Uygun değildir. Örneğin [Marker](https://pypi.org/project/marker-pdf/) denenebilir |
+| OCR'dan geçmiş tarama (sayfa resimdir ama metni seçilebilir) | `probe` `UYGUN DEĞİL` der. Yine de dönüştürebilirsiniz, ama doğrulama OCR'ın harfleri doğru okuyup okumadığını göremez; birkaç sayfayı görüntüyle karşılaştırın |
+| Çok sütunlu ya da tablo yoğun PDF | Uygun değildir; çizgisiz tabloyu `probe` gözden kaçırabilir. Örneğin [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) denenebilir |
+| Parolayla açılan PDF | Açılmaz; parolasız kopya gerekir |
+
+`probe` belgeyi inceler ve şunları yazar: başlık sandığı yazı stilleri (`16b` = 16 punto kalın) ile önerdiği düzeyler, atacağı üst ve altbilgiler, uyarılar ve `UYGUN` ya da `UYGUN DEĞİL` sonucu. Başlıkları doğrulayan bir adım olmadığından bu listeye dönüştürmeden önce bakın. Sonuç `UYGUN DEĞİL` ise uyarının başındaki büyük harfli sözcüğü [SKILL.md](SKILL.md) dosyasının 2. adımındaki tabloda bulun; ne yapılacağı orada yazar.
+
+## Kurulum
+
+### Dönüştürücü
+
+Depoyu indirmek için [git](https://git-scm.com/downloads), aracı çalıştırmak için şu ikisi gerekir:
+
+- **[uv](https://docs.astral.sh/uv/getting-started/installation/)** betiği çalıştırır; Python'u (3.10 ya da üstü) ve tek bağımlılığı olan `pypdfium2`'yi (yaklaşık 9 MB) kendisi kurar.
+- **Poppler**'ın `pdftotext` komutu bağımsız doğrulamayı yapar. Yoksa `verify` dönüştürmeyi yapan motorla karşılaştırır; bu bağımsız bir denetim olmadığından sonuç en çok `KABUL EDİLEBİLİR` olur.
+
+macOS ([Homebrew](https://brew.sh) ile):
+
+```bash
+brew install uv poppler
+```
+
+Debian ve Ubuntu:
+
+```bash
+sudo apt install git curl poppler-utils && curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Windows ([Scoop](https://scoop.sh) ile):
+
+```bash
+scoop install git uv poppler
+```
+
+Kurulumdan sonra yeni bir terminal açın; açık olan terminal `uv` komutunu bulamayabilir. Ardından [hızlı başlangıcı](#hızlı-başlangıç) izleyin. Aracı güncellemek için depo klasöründe `git pull` yeterlidir.
+
+### Yalnız metin çıkarma motoru: `pdfmotor`
+
+Kendi Python programınızda PDF'ten konumlu ve stilli metin okumak için:
 
 ```bash
 pip install git+https://github.com/hasanimer/pdf-md-skill
 ```
 
-```python
-from pdfmotor import Document
+**`pdfmotor` paketi yalnız metin çıkarma motorunu içerir.** Markdown dönüştürücü, `verify` ve komut satırı aracı bu pakette yoktur; onlar için depoyu indirin. İşlevleri ve sınırları [PAKET.md](PAKET.md) dosyasındadır. Oradaki `pip install pdfmotor` komutu paket PyPI'a yüklenince çalışacak; şimdilik yukarıdaki komutu kullanın.
 
-with Document("belge.pdf") as doc:
-    for page in doc.pages():
-        for piece in page.pieces:
-            print(page.number, piece["size"], "".join(span["text"] for span in piece["spans"]))
+### Claude Code ile (isteğe bağlı)
+
+Aynı depo bir Claude Code skill'idir. Skill klasörüne indirdikten sonra "şu PDF'i Markdown'a çevir" demek yeterlidir; Claude aynı komutları çalıştırır, farkları ve çıktıdan birkaç kesiti okur. **Bu yolda belgenin okunan bölümleri Anthropic'in sunucularına gider;** belgenin bilgisayarınızda kalması gerekiyorsa komutları kendiniz çalıştırın.
+
+```bash
+git clone https://github.com/hasanimer/pdf-md-skill "$HOME/.claude/skills/pdf-md"
 ```
 
-Bütün işlevleri ve sınırları: [PAKET.md](PAKET.md).
+## Kullanım
 
-## Kapsam
+`convert`, verdiğiniz klasöre `belge.md` ile kararlarının dökümü olan `belge.rapor.json` dosyasını yazar. Raporu silmeyin: `verify` hangi satırların bilerek atıldığını oradan okur.
 
-Yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır; düzeyi yer imlerinden, ondalık numaralardan (`2.1.3`) ve kanun düzeninden (kitap, kısım, bölüm) satır satır düzeltir. Satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi, sayfa numaralarını ve içindekiler satırlarını atar. 1104 sayfalık bir karar derlemesini 4 çekirdekli makinede 9 saniyede dönüştürür, 18 saniyede doğrular.
+Aynı klasöre yeniden dönüştürürseniz `belge.md`nin üzerine sormadan yazar ve önceki dönüştürmeden kalan bölüm dosyalarını siler. Elle düzelttiğiniz Markdown'ı başka adla saklayın; klasördeki öteki dosyalara dokunmaz.
 
-Taranmış, çok sütunlu ve tablo yoğun belgeler kapsam dışıdır; `probe` bunları bildirir ve `SKILL.md` başka bir araca yönlendirir.
+Sık gereken seçenekler:
+
+| Seçenek | Ne yapar |
+|---|---|
+| `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
+| `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
+| `--headings "16b=1,13b=2,22b=0"` | Yanlış seçilen başlık düzeyini düzeltir: 16 punto kalın 1. düzey, 13 punto kalın 2. düzey, 22 punto kalın başlık değil |
+| `--keep 'regex'` / `--drop 'regex'` | Üstbilgi sanılan satırı korur / yakalanmamış üstbilgiyi atar. `regex`, aranan kalıptır (`'^MADDE '` gibi) |
+| `--page-markers` | Her sayfanın başladığı yere `<!-- s. 12 -->` işareti koyar; sayfaya atıf yapacaklar için |
+| `--dehyphenate` | Satır sonunda heceden bölünmüş sözcükleri birleştirir (`dava-` / `lının`). Satır sonuna denk gelen gerçek tireyi de siler (`tehir-i` → `tehiri`); `verify` bunu fark saymaz |
+| `--para-mode gap` | Paragraflar yanlış bölünüyor ya da birleşiyorsa başka yöntem dener (`space`, `margin`, `gap`) |
+
+Başlık ve üstbilgi seçeneklerini önce `probe` ile deneyebilirsiniz. Tümü: `probe --help`, `convert --help`, `verify --help`.
+
+`verify` başka bir aracın ürettiği Markdown'ı da PDF'iyle karşılaştırır. O zaman atılan üstbilgiler ve yeniden biçimlenen tablolar da fark sayılır, sonuç çoğu kez `BAŞARISIZ` ya da `SIRA FARKI` çıkar; sonuca değil fark listesine bakın.
+
+## Nasıl çalışır
+
+```mermaid
+flowchart TD
+    PDF[PDF] --> M["pdfmotor (PDFium)"]
+    PDF --> P["pdftotext (Poppler)"]
+    M --> C["convert: başlık, paragraf, üstbilgi"]
+    C --> MD[Markdown]
+    MD --> V["verify: karakter karakter karşılaştırma"]
+    P --> V
+    V --> R[Sayfa bazlı fark raporu]
+```
+
+**Dönüştürme.** Yazı tipi boyutundan ve kalınlığından başlık düzeyi çıkarır; düzeyi yer imleriyle, ondalık numaralarla (`2.1.3`) ve kanun düzeniyle (kitap, kısım, bölüm) düzeltir. Kırılmış satırları paragrafa toplar; yinelenen üst ve altbilgileri, sayfa numaralarını ve içindekiler satırlarını atar.
+
+**Motor.** `pdfmotor.py`, PDFium'un üstünde harfleri satır parçalarına toplar, puntoyu, kalını ve italiği belirler. PDFium'un bıraktığı eksikleri giderir: gömülü olmayan yazı tiplerinde sessizce kaybolan `İ`, `ş`, `ğ` harfleri, satır sonu tiresi ile yumuşak tire ayrımı, satır sonu boşluğu. Doldurulmuş form alanlarını ve sayfaya yazılmış notları da okur.
+
+**Hız.** 1104 sayfalık bir karar derlemesini 4 çekirdekli makinede yaklaşık 6 saniyede dönüştürür, 10 saniyede doğrular.
 
 ## Bilinen sınırlar
 
-- Paragraf sınırları ve başlık düzeyleri sezgiseldir; `verify` yalnız metnin eksiksizliğini ölçer.
-- Tablolar düz metne dönüşür, görseller aktarılmaz.
-- Dipnotlar sayfadaki yerlerinde kalır: sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir.
-- Bölüm başındaki birkaç satır boyundaki ilk harf, satırlarının başına değil taban çizgisinin satırına düşer.
-- PDF'te kapatılmış katmanlardaki (taslak notu gibi) metin de aktarılır; `verify` onu `FAZLA` diye gösterir.
-- Dipnot işaretleri `<sup>` olur (`karar<sup>1</sup>`); öteki üst ve alt simgeler düz metin olarak satıra katılır (`H₂O` → `H2O`).
-- Yan yazılmış metin aktarılmaz; `probe` ve `verify` sayfasıyla bildirir.
-- OCR katmanlı taramalarda `verify` aktarımı ölçer, OCR'ın harfleri doğru okuyup okumadığını ölçmez.
+**Dönüştürmede**
 
-## Testler
+- OCR yapmaz: metin katmanı olmayan taramadan metin çıkmaz.
+- Başlıkları, düzeylerini ve paragraf sınırlarını yazı tipinden ve konumdan tahmin eder; yanılabilir. Başlıkları gövdeyle aynı yazı stilinde olan belgede hiç başlık çıkmayabilir; o zaman `convert` `Başlıklar    : yok` yazar. Uzun bir başlığın hemen altındaki numarasız ikinci başlık ona yapışabilir.
+- Tablolar düz metne dönüşür, görseller aktarılmaz.
+- Yan yazılmış metin aktarılmaz. `probe` sayfasıyla bildirir; `verify` atılan satırlar arasında gösterir, ancak uzunsa ayrıca uyarır.
+- Arapça ve İbranice alıntıların harfleri ters ya da karışık sırada çıkabilir; bunları PDF'ten denetleyin.
+- Dipnotlar sayfadaki yerlerinde kalır: sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir. Dipnot işaretleri `<sup>` olur; öteki üst ve alt simgeler düz metne katılır (`H₂O` → `H2O`).
+- Bölüm başındaki birkaç satır boyundaki ilk harf yanlış satıra düşebilir.
+- PDF'te kapatılmış, ekranda görünmeyen katmanlardaki metin (taslak notu gibi) de aktarılır. `verify` onu `FAZLA` diye gösterir; `--drop` ile atabilirsiniz.
+
+**Doğrulamada**
+
+- Başlıkların, paragrafların ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez; görsellerin içindeki yazıyı görmez.
+- OCR katmanlı taramalarda OCR hatasını göremez.
+- Kısa formlarda doğru çıktıya `BAŞARISIZ` diyebilir: `pdftotext`, alanın yazı tipinde bulunmayan `İ`, `ğ`, `ı` harflerini atlar.
+
+## Geliştirme
+
+- `scripts/pdf2md.py`: `probe`, `convert` ve `verify` komutları
+- `scripts/pdfmotor.py`: metin çıkarma motoru; `pyproject.toml` onu `pdfmotor` adıyla paketler
+- `scripts/karsilastir.py`: `verify`ın karşılaştırması
+- `SKILL.md`: Claude Code'un izlediği adımlar
+- `tests/`: örnek PDF'lerini kendisi üreten testler
 
 ```bash
 uv run tests/test_pdf2md.py
@@ -102,8 +223,89 @@ uv run tests/test_pdf2md.py
 uv run tests/test_motor.py
 ```
 
-Testler örnek PDF'leri PyMuPDF (AGPL-3.0) ile çizer. Bu yalnız test bağımlılığıdır; skill çalışırken kurulmaz ve kullanılmaz.
+GitHub'da dönüştürücü eski ve yeni Poppler'la Ubuntu'da, motor paketi Linux, macOS ve Windows'ta sınanır. Testler örnek PDF'leri PyMuPDF (AGPL-3.0) ile çizer; araç çalışırken onu kurmaz ve kullanmaz.
+
+Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-skill/issues) açarak bildirebilirsiniz. Kayıtlar herkese açıktır: gizli ya da kişisel veri içeren belgeyi eklemeyin, `verify` çıktısında belgeden parçalar bulunduğunu da unutmayın.
 
 ## Lisans
 
-[MIT](LICENSE). Çalışma zamanındaki tek bağımlılık olan [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (BSD-3-Clause / Apache-2.0) ve içindeki [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause / Apache-2.0) ticari ve kapalı kaynak kullanıma da açıktır.
+[MIT](LICENSE). Çalışma zamanındaki tek bağımlılık olan [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) ve içindeki [PDFium](https://pdfium.googlesource.com/pdfium/) BSD-3-Clause / Apache-2.0 lisanslıdır; ticari ve kapalı kaynak kullanıma da açıktır. Poppler (GPL) ayrı bir program olarak çağrılır, bu depoda dağıtılmaz.
+
+---
+
+## English
+
+**A PDF → Markdown converter whose output you can verify.** `convert` turns the text of a PDF into Markdown, inferring headings and paragraphs from fonts and positions. A separate command, `verify`, compares that text with the source PDF character by character and lists the differences with their page numbers.
+
+- **Converts with PDFium.** Its own engine, built on the PDF library used by Chrome, reads the text.
+- **Verifies independently with Poppler.** A second engine that plays no part in the conversion reads the same PDF again, and the two texts are compared.
+- **Reports differences page by page.** Missing, extra and moved text is listed, and so are the headers, footers and page numbers that were dropped on purpose.
+
+It was developed for long Turkish texts such as legislation, court decisions, theses and reports. Messages and the detailed documentation are in Turkish. The tool runs on your own machine and sends documents nowhere ([use with Claude Code](#claude-code-optional) is the exception).
+
+**Two limits to know first:** it does no OCR and is meant for single-column documents; and verification covers the text, not whether headings were chosen correctly ([limits](#limits)).
+
+### Quick start
+
+You need git and two more things:
+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs Python and the only Python dependency for you.
+- Poppler, which provides `pdftotext`. Without it, `verify` compares against the conversion engine itself; that is not an independent check, so the verdict is `KABUL EDİLEBİLİR` at best.
+
+On macOS: `brew install uv poppler`. On Debian/Ubuntu: `sudo apt install git poppler-utils`, plus uv. On Windows with Scoop: `scoop install git uv poppler`. Then:
+
+```bash
+git clone https://github.com/hasanimer/pdf-md-skill
+```
+
+```bash
+cd pdf-md-skill
+```
+
+```bash
+uv run scripts/pdf2md.py probe document.pdf
+```
+
+```bash
+uv run scripts/pdf2md.py convert document.pdf output
+```
+
+```bash
+uv run scripts/pdf2md.py verify output/document.md document.pdf
+```
+
+`probe` says whether the document is suitable (`UYGUN`) or not (`UYGUN DEĞİL`). `verify` ends with one of four verdicts:
+
+| Verdict | Meaning | Exit code |
+|---|---|---|
+| `TAM EŞLEŞME` | No differences in the text, no warnings | 0 |
+| `KABUL EDİLEBİLİR` | A few differences, or a warning. Read every one: a single wrong digit still lands here | 0 |
+| `SIRA FARKI` | More than 2% of the text is in a different order, usually a multi-column page. Check the order by eye and read the missing and extra text too | 1 |
+| `BAŞARISIZ` | Failed: too many differences, or a long one | 1 |
+
+In the report ([sample](#fark-raporu)), `EKSİK` marks text missing from the Markdown, `FAZLA` extra text, `YERİ FARKLI` text in a different place, `UYARI` a warning, and `s. 17` is the page. Only the 8 largest differences of each kind are listed, so a one-digit change can be left out; add `--show 200` to see more.
+
+Keep `document.rapor.json` next to the Markdown: without it, the headers dropped on purpose are counted as missing text. Converting into the same folder again overwrites `document.md` without asking and deletes the section files of the previous run; save hand-edited Markdown under another name.
+
+### Engine only: `pdfmotor`
+
+```bash
+pip install git+https://github.com/hasanimer/pdf-md-skill
+```
+
+**The `pdfmotor` package contains only the text extraction engine**, for use in your own Python code. The Markdown converter, the verification and the command-line tool are not in it. See [PAKET.md](PAKET.md#english); the `pip install pdfmotor` command there will work once the package is on PyPI.
+
+### Claude Code (optional)
+
+The repository is also a Claude Code skill. Clone it into `~/.claude/skills/pdf-md` and ask Claude to convert a PDF. The parts of the document that Claude reads are then sent to Anthropic; run the commands yourself if the document must stay on your machine.
+
+### Limits
+
+- No OCR. A scan without a text layer yields no text; for a scan with an OCR layer, only the transfer is checked, not whether the OCR read the letters correctly.
+- Verification does not check heading levels, paragraph boundaries, spacing between words, or whether the lines dropped on purpose were chosen correctly. It cannot see text inside images. Check those by eye.
+- Headings are inferred and can be wrong. If they are set in the same style as the body text, none may be found.
+- Multi-column and table-heavy documents are out of scope. `probe` reports columns and ruled tables, but can miss tables without ruling lines. Tables become plain text; images and rotated text are left out.
+- Letters of Arabic and Hebrew quotations can come out reversed or in the wrong order. Check them against the PDF.
+- In short fill-in forms, correct output can be marked `BAŞARISIZ`, because `pdftotext` skips letters such as `İ`, `ğ` and `ı` that the field's font lacks.
+
+MIT licensed. pypdfium2 and PDFium are BSD-3-Clause / Apache-2.0.
