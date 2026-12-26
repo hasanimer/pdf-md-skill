@@ -71,7 +71,7 @@ with Document("belge.pdf") as doc:
 
 ## Kapsam
 
-Yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır; düzeyi yer imlerinden, ondalık numaralardan (`2.1.3`) ve kanun düzeninden (kitap, kısım, bölüm) satır satır düzeltir. Satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi, sayfa numaralarını ve içindekiler satırlarını atar. 1104 sayfalık bir karar derlemesini 4 çekirdekli makinede 9 saniyede dönüştürür, 17 saniyede doğrular.
+Yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır; düzeyi yer imlerinden, ondalık numaralardan (`2.1.3`) ve kanun düzeninden (kitap, kısım, bölüm) satır satır düzeltir. Satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi, sayfa numaralarını ve içindekiler satırlarını atar. 1104 sayfalık bir karar derlemesini 4 çekirdekli makinede 9 saniyede dönüştürür, 18 saniyede doğrular.
 
 Taranmış, çok sütunlu ve tablo yoğun belgeler kapsam dışıdır; `probe` bunları bildirir ve `SKILL.md` başka bir araca yönlendirir.
 

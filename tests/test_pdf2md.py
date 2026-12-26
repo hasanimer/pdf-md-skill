@@ -518,6 +518,51 @@ def test_contents_sharing_a_page_with_text(tmp):
     assert "25.000 TL" in exact(files, "KABUL EDİLEBİLİR")
 
 
+def test_list_after_the_contents(tmp):
+    """İçindekilerin hemen ardından gelen noktalı miktar listesi, başlığıyla birlikte metinde kalır."""
+    goods = [("Masa", 12), ("Sandalye", 4), ("Dolap", 7), ("Bilgisayar", 3), ("Yazıcı", 2), ("Telefon", 9)]
+
+    def page(p, pno):
+        if pno in (2, 3):
+            for i in range(24):
+                put(p, 72, 100 + 16 * i, f"Hizmet konusu {'abcdefghijklmnopqrstuvwx'[i]}{pno} {'.' * 60} {5 + (24 * (pno - 2) + i) // 4}")
+        elif pno == 4:
+            put(p, 72, 90, "EK-1 ZİMMET LİSTESİ", 11, "hebo")
+            for i, (name, count) in enumerate(goods):
+                put(p, 72, 110 + 16 * i, f"{name} {'.' * 60} {count}")
+        else:
+            body(p)
+    files = draw_pdf(tmp, "zimmet", 20, page)
+    res, md = converted(files)
+    assert "içindekiler 48," in res and "EK-1 ZİMMET LİSTESİ" in md and all(name in md for name, _ in goods), (res, md[-900:])
+
+
+def test_page_number_of_a_contents_page(tmp):
+    """Gövdeden iri yazılmış Romen sayfa numarası, içindekiler sayfasında da başlık olarak metne düşmez."""
+    def page(p, pno):
+        if pno < 5:
+            for i in range(24):
+                put(p, 72, 100 + 16 * i, f"Karar konusu {'abcdefghijklmnopqrstuvwx'[i]}{pno} {'.' * 60} {1 + (24 * (pno - 1) + i) // 12}")
+            put(p, 290, 800, ["V", "VI", "VII", "VIII"][pno - 1], 12.5, "hebo")
+        else:
+            body(p)
+    alone = r"(?m)^#* ?\W*[IVX ]+\W*$"
+    _, md = converted(draw_pdf(tmp, "romen", 14, page))
+    assert not re.search(alone, md), md[:300]
+
+    def single(p, pno):                 # numarası ardışıklıktan anlaşılamayan tek içindekiler sayfası
+        page(p, 1 if pno == 1 else 5)
+    _, md = converted(draw_pdf(tmp, "romen1", 6, single))
+    assert not re.search(alone, md), md[:300]
+
+    def foreword(p, pno):               # içindekiler olmayan ön sayfalar
+        body(p)
+        if pno < 5:
+            put(p, 290, 800, ["V", "VI", "VII", "VIII"][pno - 1], 12.5, "hebo")
+    _, md = converted(draw_pdf(tmp, "romen2", 8, foreword))
+    assert not re.search(alone, md), md[:300]
+
+
 # ---- başlık düzeyleri ---------------------------------------------------------------------------------------
 
 def test_bookmarks_set_level_per_line(tmp):
@@ -555,6 +600,105 @@ def test_decimal_numbers_set_level(tmp):
     _, md = converted(draw_pdf(tmp, "numara2", 6, page))
     depth = {h: next(len(ln.split(" ")[0]) for ln in md.split("\n") if ln.lstrip("# ") == h) for h in heads[2:4]}
     assert depth[heads[2]] == depth[heads[3]], depth
+
+
+def heading_levels(md):
+    return {ln.lstrip("# "): len(ln.split(" ")[0]) for ln in md.split("\n") if ln.startswith("#")}
+
+
+def test_numbered_headings_stay_below_their_section(tmp):
+    """Çok başlık stili olan belgede "1.1." üstündeki bölümün, "1." de aynı stildeki numarasız başlığın üstüne çıkmaz."""
+    def page(p, pno):
+        if pno == 1:
+            for i, size in enumerate((30, 26, 22, 18)):
+                put(p, 72, 150 + 60 * i, ["DOKTORA TEZİ", "KİŞİSEL VERİLER", "Bir İnceleme", "Hazırlayan"][i], size, "hebo")
+            return
+        if pno % 2 == 0:
+            put(p, 72, 80, f"{['BİRİNCİ', 'İKİNCİ', 'ÜÇÜNCÜ'][pno // 2 - 1]} BÖLÜM", 14, "hebo")
+        put(p, 72, 110, f"{pno // 2}.{1 + pno % 2}. Genel bakış {'abcdef'[pno - 2]}", 12, "hebo")
+        put(p, 72, 140, f"{pno // 2}.{1 + pno % 2}.1. Alt konu {'abcdef'[pno - 2]}", 12, "hebo")
+        body(p, top=170, rows=30)
+    levels = heading_levels(converted(draw_pdf(tmp, "doktora", 7, page))[1])
+    assert levels["BİRİNCİ BÖLÜM"] < levels["1.1. Genel bakış a"] <= levels["1.1.1. Alt konu a"], levels
+
+
+def test_numbered_items_are_not_chapters(tmp):
+    """Kalın "1. Görev itirazı", "3. Hukuk Dairesi" bölüm değildir; "65. maddesi" ile süren başlık ikiye bölünmez."""
+    heads = {1: ["1. UYUŞMAZLIK", "1.1. Olay"], 2: ["1.2. İddia", "EK-1 TARİFE"], 3: ["2. DEĞERLENDİRME", "2.1. Usul"],
+             4: ["1. Görev itirazı", "3. Hukuk Dairesinin Görüşü"], 5: ["2.2. Esas", "SONUÇ"]}
+
+    def page(p, pno):
+        for i, text in enumerate(heads[pno]):
+            put(p, 72, 90 + 340 * i, text, 11, "hebo")
+            body(p, top=115 + 340 * i, rows=20)
+    files = draw_pdf(tmp, "rapor", 5, page)
+    levels = heading_levels(converted(files)[1])
+    chapter, sub = levels["2. DEĞERLENDİRME"], levels["2.1. Usul"]
+    assert chapter == levels["1. UYUŞMAZLIK"] == levels["SONUÇ"] == levels["EK-1 TARİFE"] == sub - 1, levels
+    exact(files)
+
+    def torn(p, pno):
+        put(p, 72, 90, f"{pno}. KONU {'ABCD'[pno - 1]}", 11, "hebo")
+        put(p, 72, 120, f"{pno}.1. Tahkim duruşmasının mimarisi ve etki doktrini:", 11, "hebo")
+        put(p, 72, 134, f"kapsam ve tetikleyiciler {'abcd'[pno - 1]}", 11, "hebo")
+        body(p, top=160, rows=15)
+        put(p, 72, 400, "KAMU GÖREVLİLERİ TOPLU SÖZLEŞMESİ İLE ANAYASANIN", 11, "hebo")
+        put(p, 72, 414, f"{64 + pno}. MADDESİ ARASINDAKİ İLİŞKİ", 11, "hebo")
+        body(p, top=440, rows=20)
+    _, md = converted(draw_pdf(tmp, "sarili", 4, torn))
+    assert "KAMU GÖREVLİLERİ TOPLU SÖZLEŞMESİ İLE ANAYASANIN 65. MADDESİ ARASINDAKİ İLİŞKİ" in heading_levels(md), md[:1500]
+    assert "1.1. Tahkim duruşmasının mimarisi ve etki doktrini: kapsam ve tetikleyiciler a" in heading_levels(md), md[:500]
+
+
+def centre(p, y, text, size=11, font="hebo"):
+    put(p, 72 + (width_of(DOLU) - width_of(text, size, font)) / 2, y, text, size, font)
+
+
+def test_wrapped_article_title(tmp):
+    """İki satıra sarılmış ortalı madde başlığı tek başlıktır ve öteki madde başlıklarıyla aynı düzeydedir."""
+    long = ["Yönetim kurulunun görev, yetki ve sorumlulukları ile", "başkanın temsil yetkisi"]
+
+    def page(p, pno):
+        y = 90
+        if pno % 2:
+            for text in (f"{['BİRİNCİ', 'İKİNCİ', 'ÜÇÜNCÜ'][pno // 2]} BÖLÜM", ["Amaç", "Üyelik", "Organlar"][pno // 2]):
+                centre(p, y, text)
+                y += 14
+            y += 20
+        for i in range(2):
+            for text in ([f"Üyelik {'abcdef'[pno - 1]}"] if i == 0 else [long[0], long[1] + " " + "abcdef"[pno - 1]]):
+                centre(p, y, text)
+                y += 14
+            put(p, 72, y + 6, f"MADDE {2 * pno + i - 1} - Bu Yönetmeliğin amacı üyelerin temel hak ve özgürlüklerini korumaktır ve")
+            body(p, top=y + 20, rows=9)
+            y += 180
+    files = draw_pdf(tmp, "yonetmelik", 6, page)
+    levels = heading_levels(converted(files)[1])
+    titles = [levels[f"Üyelik {ch}"] for ch in "abcdef"] + [levels[f"{long[0]} {long[1]} {ch}"] for ch in "abcdef"]
+    assert len(set(titles)) == 1 and titles[0] > levels["BİRİNCİ BÖLÜM Amaç"], levels
+    exact(files)
+
+
+def test_several_laws_in_one_file(tmp):
+    """Birden çok kanun içeren derlemede kitap ve kısım, kanunun adının altında kalır."""
+    def page(p, pno):
+        if pno == 1:
+            for i, size in enumerate((30, 26, 22, 19)):
+                centre(p, 150 + 60 * i, ["MEVZUAT", "Temel Kanunlar", "Derleme", "Ankara"][i], size)
+            return
+        y = 90
+        if pno in (2, 5):
+            centre(p, y, "TÜRK CEZA KANUNU" if pno == 2 else "TÜRK MEDENİ KANUNU", 15)
+            centre(p, y + 30, "BİRİNCİ KİTAP", 11)
+            centre(p, y + 44, "Genel Hükümler", 11)
+            y += 74
+        centre(p, y, f"{['BİRİNCİ', 'İKİNCİ', 'ÜÇÜNCÜ'][(pno - 2) % 3]} KISIM", 11)
+        centre(p, y + 14, f"Kısım adı {'abcdef'[pno - 2]}", 11)
+        put(p, 72, y + 50, f"MADDE {pno} - Bu Kanunun amacı kişilerin temel hak ve özgürlüklerini korumaktır ve")
+        body(p, top=y + 64, rows=30)
+    levels = heading_levels(converted(draw_pdf(tmp, "derleme", 7, page))[1])
+    law, book = levels["TÜRK MEDENİ KANUNU"], levels["BİRİNCİ KİTAP Genel Hükümler"]
+    assert law == levels["TÜRK CEZA KANUNU"] < book <= levels["BİRİNCİ KISIM Kısım adı a"], levels
 
 
 def test_statute_units(tmp):
@@ -936,6 +1080,12 @@ def test_verify_swapped_and_transposed_numbers(tmp):
     assert "sayılar tutmuyor" not in run("verify", files[2], files[0])
     out, _ = replaced(files, ("27.71", "72.71"))
     assert "TAM EŞLEŞME" not in out and "27.71" in out and "72.71" in out, out
+    out, _ = replaced(files, ("27.71", "28.71"))        # tek rakamı değişmiş
+    warning = next((ln for ln in out.split("\n") if "sayılar tutmuyor" in ln), "")
+    if shutil.which("pdftotext"):
+        assert "27.71" in warning and "28.71" in warning, out
+    else:                               # yerleşik motorda sıra aynıdır; fark yerinde görünür
+        assert "EKSİK [1] 7 FAZLA [1] 8" in out, out
 
 
 def test_verify_heading_printed_twice(tmp):

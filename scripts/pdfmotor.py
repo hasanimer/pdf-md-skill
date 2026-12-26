@@ -61,7 +61,10 @@ class Document:
             self._pdf = pdfium.PdfDocument(path)
         except pdfium.PdfiumError as exc:
             raise PdfError("password" if "password" in str(exc).lower() else "broken", str(exc)) from exc
-        self._pdf.init_forms()          # görünümü kaydedilmemiş form alanının değeri de çizilir
+        # Form ortamı yalnız alanın değerini okumak içindir. Sayfa onunla açılırsa PDFium, NeedAppearances işaretli
+        # belgede alanın hazır görünümünü yeniden çizer ve yazı tipinde bulamadığı "İ", "ğ", "ı" harflerini siler.
+        self._pdf.init_forms()
+        self._form, self._values = self._pdf.formenv, {}
         self._fonts = {}
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 2048))
@@ -114,7 +117,7 @@ class Document:
                 out.grids = _count_grids(view, [o for o, kind in leaves if kind == c.FPDF_PAGEOBJ_PATH])
             texts = [o for o, kind in leaves if kind == c.FPDF_PAGEOBJ_TEXT]
             unseen = {_address(o) for o in texts if c.FPDFTextObj_GetTextRenderMode(o) == c.FPDF_TEXTRENDERMODE_INVISIBLE}
-            chars = self._chars(page, texts)
+            chars = self._chars(page, texts) + self._values[number]
             out.hidden = sum(ch[5] in unseen for ch in chars) / max(1, len(chars))
             out.pieces, out.rotated = _assemble(chars, view)
             cuts = _cuts(out.pieces)
@@ -124,24 +127,73 @@ class Document:
             page.close()
         return out
 
+    def _open(self, number):
+        """Sayfayı form ortamına bağlamadan açar (bkz. __init__)."""
+        self._pdf.formenv = None
+        try:
+            return self._pdf[number - 1]
+        finally:
+            self._pdf.formenv = self._form
+
     def _load(self, number):
         """Sayfayı açar. Form alanı, serbest metin notu ve damga sayfada görünür ama sayfa içeriğinde değildir;
         varsa (yalnız bellekte) içeriğe katılır."""
-        page, kinds = self._pdf[number - 1], set()
+        page, kinds = self._open(number), set()
+        if number in self._values:
+            return page                 # daha önce okundu; içeriğe katılan alanlar artık not olarak durmaz
+        values, turn = self._values.setdefault(number, []), page.get_rotation() // 90 % 4
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
             kinds.add(c.FPDFAnnot_GetSubtype(note))
+            values += self._value(note, i, turn) if self._form else []
             c.FPDFPage_CloseAnnot(note)
         if kinds & {c.FPDF_ANNOT_WIDGET, c.FPDF_ANNOT_FREETEXT, c.FPDF_ANNOT_STAMP}:
+            box = page.get_bbox()       # Flatten, sayfa ağacından miras alınan kutuyu görmez, Letter sayar
+            page.set_mediabox(*box)
+            page.set_cropbox(*box)
             c.FPDFPage_Flatten(page.raw, c.FLAT_NORMALDISPLAY)
             page.close()
-            page = self._pdf[number - 1]
+            page = self._open(number)
         return page
+
+    def _value(self, note, i, turn):
+        """Görünümü kaydedilmemiş metin ya da seçim alanının değeri, _read'in verdiği harfler biçiminde."""
+        def string(get, *args):
+            size = get(*args, None, 0)
+            buf = ctypes.create_string_buffer(size + 2)
+            get(*args, ctypes.cast(buf, ctypes.POINTER(c.FPDF_WCHAR)), size)
+            return buf.raw[:max(0, size - 2)].decode("utf-16-le", "replace")
+
+        form, unseen = self._form, c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW
+        if c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET or c.FPDFAnnot_GetFlags(note) & unseen \
+                or c.FPDFAnnot_GetFormFieldType(form, note) not in (c.FPDF_FORMFIELD_TEXTFIELD, c.FPDF_FORMFIELD_COMBOBOX) \
+                or c.FPDFAnnot_GetFormFieldFlags(form, note) & 1 << 13 \
+                or re.search(r"T[jJ]\b|[)>]\s*['\"]", string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL)):
+            return []
+        rows = [row for row in string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines() if row.strip()]
+        rect, points = c.FS_RECTF(), ctypes.c_float()
+        c.FPDFAnnot_GetRect(note, rect)
+        c.FPDFAnnot_GetFontSize(form, note, points)
+        x0, x1, y0, y1 = sorted((rect.left, rect.right)) + sorted((rect.bottom, rect.top))
+        wide, high = (y1 - y0, x1 - x0) if turn % 2 else (x1 - x0, y1 - y0)
+        step = high / max(1, len(rows))
+        size = points.value or max(4, min(10, 0.7 * step))
+        out, way = [], ((1, 0), (0, 1), (-1, 0), (0, -1))[turn]
+        cx, cy = ((x0, y1), (x0, y0), (x1, y0), (x1, y1))[turn]          # görünen sol üst köşe
+        style = (size, ("", False, False, 0.8, -0.2), way)
+        for n, row in enumerate(rows):
+            down, pace = (n + 0.5) * step + 0.35 * size, min(0.5 * size, wide / (len(row) + 1))
+            for k, ch in enumerate(row, 1):
+                x, y = cx + way[0] * k * pace + way[1] * down, cy + way[1] * k * pace - way[0] * down
+                ex, ey = x + way[0] * pace, y + way[1] * pace
+                box = (min(x, ex), min(y, ey), max(x, ex) + abs(way[1]), max(y, ey) + abs(way[0]))
+                out.append([ord(ch), x, y, box, style, ("alan", i)])
+        return out
 
     def is_blank(self, number, margin=0.12):
         """Sayfanın üst ve alt kenar kuşağı dışında görünen bir şey yok mu?"""
         try:
-            page = self._pdf[number - 1]
+            page = self._open(number)
         except pdfium.PdfiumError:
             return True
         bitmap = page.render(scale=0.5, grayscale=True)
@@ -325,7 +377,9 @@ def _leaves(container, count, get):
 def _labels(obj):
     """Nesnenin ActualText etiketleri: metnin asıl yazımı. Aynı etiketi birkaç nesne paylaşabilir."""
     marks = [c.FPDFPageObj_GetMark(obj, i) for i in range(c.FPDFPageObj_CountMarks(obj))]
-    return {_address(m) for m in marks if c.FPDFPageObjMark_GetParamValueType(m, b"ActualText") == c.FPDF_OBJECT_STRING}
+    size = ctypes.c_ulong()         # boş etiketi PDFium saymaz, harfleri nesne nesne okur
+    return {_address(m) for m in marks if c.FPDFPageObjMark_GetParamValueType(m, b"ActualText") == c.FPDF_OBJECT_STRING
+            and c.FPDFPageObjMark_GetParamStringValue(m, b"ActualText", None, 0, size) and size.value > 2}
 
 
 def _image(obj, view):

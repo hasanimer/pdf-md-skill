@@ -76,6 +76,7 @@ Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar at
 - Zararsız fark: madde imi ve onay işareti (`✓`), pdftotext'in böldüğü ya da birleştirdiği noktalama.
 - `UYARI … içindekiler sanılıp atılan … satır gövdede geçmiyor`: atılan liste gerçekten içindekiler tablosuysa zararsız; ek listesi, tarife ya da dizinse `--keep-toc` ile yeniden dönüştür.
 - `UYARI … döndürülmüş satır aktarılmadı`: yan yazılmış metin (dönük tablo, kenar notu) Markdown'da yoktur; içeriği önemliyse o sayfaları teslimde say.
+- Form alanındaki `İ`, `ğ`, `ı` gibi harfler `FAZLA` görünüyorsa eksik olan `pdftotext`tir: alanın yazı tipinde bulunmayan harfi atlar. Belge kısaysa sonuç bu yüzden `BAŞARISIZ` olabilir; alanı PDF'ten denetle.
 - `FAZLA` bir bölüm PDF'te görünmüyorsa kapatılmış bir katmandan (taslak notu, filigran) gelmiş olabilir; `--drop` ile at.
 - `SIRA FARKI` ya da iç içe geçmiş bloklar: belge çok sütunludur; 2. adımdaki `ÇOK SÜTUN` yoluna geç.
 - `BAŞARISIZ`: nedeni bulunmadan teslim edilmez.

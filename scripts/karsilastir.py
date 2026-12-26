@@ -180,7 +180,7 @@ def align(a, b):
     return out
 
 
-def cancel_moved(diffs):
+def cancel_moved(diffs, b):
     """Aynı ya da komşu sayfada hem eksik hem fazla olan metin yitmemiş, yer değiştirmiştir.
     Dönen: [{page, at, text}]; at, metnin Markdown'da eksik olduğu yerdir.
 
@@ -196,6 +196,11 @@ def cancel_moved(diffs):
     def close(d):
         return (e for page in (d["page"], d["page"] - 1, d["page"] + 1) for e in near.get(page, ())
                 if not (all(d["whole"]) and d["whole"] == e["whole"][::-1]))
+
+    def in_number(d):                   # "5.000" ile "15.000" yer değiştirince fark yalnız "1"dir; sayının parçasıdır
+        end = d["at"] + len(d["extra"])
+        return (d["miss"] + d["extra"]).isdigit() and any(re.fullmatch(r"\d|[.,]\d|\d[.,]", t) for t in (
+            b[d["at"] - 1:d["at"]], b[end:end + 1], b[end:end + 2]))
 
     swapped = {id(d) for d in diffs if all(d["whole"]) and any(
         d["whole"] == e["whole"][::-1] for page in (d["page"], d["page"] - 1, d["page"] + 1) for e in near.get(page, ()))}
@@ -219,7 +224,8 @@ def cancel_moved(diffs):
                         0, len(d["miss"]), 0, len(e["extra"]))
                     if m.size > size:
                         size, x, y, twin = m.size, m.a, m.b, e
-            if not twin or size < 4 and (d["miss"] != twin["extra"] or d["extra"] or twin["miss"]):
+            if not twin or size < 4 and (d["miss"] != twin["extra"] or d["extra"] or twin["miss"]
+                                         or in_number(d) and in_number(twin)):
                 break
             d["parts"].append(d["miss"][x:x + size])
             d["miss"] = d["miss"][:x] + d["miss"][x + size:]
@@ -250,7 +256,7 @@ def cancel_moved(diffs):
     return [{"page": d["page"], "at": d["at"], "text": text} for d in diffs for text in d["parts"]]
 
 
-def compare(orders, dropped_by_page, b, ignore="", dehyph=False):
+def compare(orders, dropped_by_page, b, ignore="", dehyph=False, foreign=False):
     """orders: başvuru metninin okuma sıraları, [[(sayfa, metin)]]. Her sayfada Markdown'a uyan sıra geçerlidir.
 
     Dönen sözlük: a (başvuru karakteri), diffs [{page, at, miss, extra, shown: (miss, extra)}], moved [{page, at, text}],
@@ -310,7 +316,26 @@ def compare(orders, dropped_by_page, b, ignore="", dehyph=False):
         # Seçim zincirlemedir: bir sayfadaki yanlış sıra sonrakileri de sürükleyebilir. Tek sıra daha iyi uyuyorsa odur.
         best = min([best] + [measure(pages, *pick([page[n] for page in tries]), b, content, ignore, dehyph)
                              for n in range(len(orders))], key=lambda r: (r["loss"], sum(len(m["text"]) for m in r["moved"])))
+    if len(orders) > 1 and not foreign:      # başka araçlar heceleme tiresini kendileri birleştirir
+        lost_hyphens(best, pages, [page[0][0][0] for page in tries], b, content, dehyph)
     return best
+
+
+def lost_hyphens(result, pages, texts, b, content, dehyph):
+    """Okuma sırası kipi satır sonu tiresini siler; tire Markdown'da da yoksa fark görünmezdi. Tireyi koruyan sıradan aranır."""
+    at, known = 0, {d["at"] for d in result["diffs"] if "-" in d["miss"]}
+    for page, lines in zip(pages, texts):
+        for ln in lines:
+            at += len(ln)
+            left, right = content[max(0, at - 9):at - 1], content[at:at + 8]
+            if ln[-1] != "-" or len(left + right) < 16 or left + "-" + right in b or dehyph and right[0].islower():
+                continue
+            if b.count(left + right) > content.count(left + right):
+                place = b.find(left + right) + 8
+                if place not in known:
+                    known.add(place)
+                    result["diffs"].append({"page": page, "at": place, "miss": "-", "extra": "", "shown": ("-", "")})
+                    result["loss"] += 1
 
 
 def measure(pages, texts, removed, unfound, b, content, ignore, dehyph):
@@ -347,7 +372,7 @@ def measure(pages, texts, removed, unfound, b, content, ignore, dehyph):
                 unfound = [d for d in unfound if d["p"] != page or clean(d["t"], ignore) != t]
         if miss or extra:
             diffs.append({"page": page, "at": j, "miss": miss, "extra": extra})
-    moved = cancel_moved(diffs)
+    moved = cancel_moved(diffs, b)
     diffs = [d for d in diffs if d["miss"] or d["extra"]]
     return {"a": total, "diffs": diffs, "moved": moved, "loss": sum(len(d["miss"]) + len(d["extra"]) for d in diffs),
             "joined": joined, "hyphens": hyphens, "removed": removed, "unfound": unfound}

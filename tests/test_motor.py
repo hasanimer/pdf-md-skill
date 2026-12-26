@@ -7,7 +7,7 @@
 Çalıştırma: uv run tests/test_motor.py
 PyMuPDF yalnız örnek PDF'leri çizmek içindir; motor onu kullanmaz.
 """
-import os, sys, tempfile, traceback
+import os, re, sys, tempfile, traceback
 
 import pymupdf
 
@@ -111,6 +111,11 @@ def test_actual_text(tmp):
                "/F1 12 Tf (/7) Tj EMC ( sayili) Tj ET")
     got = texts(first_page(raw_pdf(os.path.join(tmp, "etiket.pdf"), content, HELV)))
     assert "".join(got).replace(" ", "") == (line + "onceki Esas 2019/7 sayili").replace(" ", ""), got
+    # boş etiket metin taşımaz: altındaki nesnelerin hepsi okunur
+    content = ("BT /F1 12 Tf 72 700 Td (ilk ) Tj /Span <</ActualText ()>> BDC (davaci ) Tj /F1 12.5 Tf (mahkeme ) Tj "
+               "/F1 12 Tf (karar) Tj EMC ( devam) Tj ET")
+    got = texts(first_page(raw_pdf(os.path.join(tmp, "bosetiket.pdf"), content, HELV)))
+    assert "".join(got) == "ilk davaci mahkeme karar devam", got
 
 
 def test_negative_font_size(tmp):
@@ -136,6 +141,46 @@ def test_form_values_and_notes(tmp):
     path = drawn(tmp, lambda page: page.insert_text((72, 100), "Ad Soyad:"), finish=finish)
     got = texts(first_page(path))
     assert sorted(got) == ["Ad Soyad:", "Ayse Yilmaz", "Mehmet Demir", "serbest not"], got
+
+
+def test_form_page_keeps_its_size(tmp):
+    """Sayfa kutusu sayfa ağacından miras alınıyorsa alanı içeriğe katmak sayfayı Letter'a (612x792) kırpmaz."""
+    def finish(doc):
+        field = pymupdf.Widget()
+        field.field_name, field.field_type, field.field_value = "alan", pymupdf.PDF_WIDGET_TYPE_TEXT, "Ankara"
+        field.rect, field.text_fontsize = pymupdf.Rect(72, 400, 300, 416), 11
+        doc[0].add_widget(field)
+        tree = int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0])
+        for key, box in (("MediaBox", "[0 0 700 900]"), ("CropBox", "[50 40 645 882]")):
+            doc.xref_set_key(tree, key, box)
+        doc.update_object(doc[0].xref, re.sub(r"/(MediaBox|CropBox) \[[^]]*\]", "", doc.xref_object(doc[0].xref)))
+    def draw(page):
+        page.set_mediabox(pymupdf.Rect(0, 0, 700, 900))
+        page.insert_text((72, 40), "en ustteki satir")
+        page.insert_text((560, 60), "sagda")
+    page = first_page(drawn(tmp, draw, finish=finish))
+    assert (round(page.width), round(page.height)) == (595, 842), (page.width, page.height)
+    assert sorted(texts(page)) == ["Ankara", "en ustteki satir", "sagda"], texts(page)
+
+
+def test_form_letters_missing_in_the_field_font(tmp):
+    """Alanın yazı tipinde olmayan "İ", "ğ", "ı" düşmez; kaydedilmiş görünüm varsa o okunur, yeniden çizilmez."""
+    values = ["Şükrü Işığıgüzel", "İğdır Asliye Hukuk Mahkemesi", "yeni deger"]
+    def finish(doc):
+        for i, value in enumerate(values):
+            field = pymupdf.Widget()
+            field.field_name, field.field_type, field.field_value = f"alan{i}", pymupdf.PDF_WIDGET_TYPE_TEXT, "kayitli gorunum"
+            field.rect, field.text_fontsize = pymupdf.Rect(150, 88 + 30 * i, 400, 104 + 30 * i), 11
+            doc[0].add_widget(field)
+        for i, field in enumerate(doc[0].widgets()):
+            doc.xref_set_key(field.xref, "V", "<" + ("\ufeff" + values[i]).encode("utf-16-be").hex() + ">")
+            if i < 2:
+                doc.xref_set_key(field.xref, "AP", "null")
+        doc.xref_set_key(doc.pdf_catalog(), "AcroForm/NeedAppearances", "true")
+    path = drawn(tmp, lambda page: page.insert_text((72, 100), "Taraf:"), finish=finish)
+    with pdfmotor.Document(path) as doc:
+        got, again = texts(doc.page(1)), texts(doc.page(1))
+    assert sorted(got) == sorted(["Taraf:", "kayitli gorunum"] + values[:2]) and again == got, (got, again)
 
 
 def test_space_at_line_end(tmp):
@@ -265,6 +310,27 @@ def test_swapped_values_are_not_moved():
         md = LINES + [f"birinci kalem {b} hükmedildi", LINES[7], f"ikinci kalem {a} hükmedildi"]
         r = compared(ref, "\n".join(md))
         assert len(r["diffs"]) >= 2 and all(d["shown"][0] and d["shown"][1] for d in r["diffs"]), (r["diffs"], r["moved"])
+
+
+def test_swapped_values_where_one_contains_the_other():
+    """"65" ile "765" yer değiştirince fark yalnız "7"dir; yer değiştirmiş metin sayılıp geçilmez."""
+    for a, b in (("65", "765"), ("5.000", "15.000"), ("3", "34")):
+        ref = LINES + [f"birinci kalem madde {a} uyarınca", LINES[7], f"ikinci kalem madde {b} uyarınca"]
+        md = LINES + [f"birinci kalem madde {b} uyarınca", LINES[7], f"ikinci kalem madde {a} uyarınca"]
+        r = compared(ref, "\n".join(md))
+        assert r["loss"] == 2 * (len(b) - len(a)) and not r["moved"], (r["diffs"], r["moved"])
+
+
+def test_lost_line_end_hyphen_is_seen():
+    """Okuma sırası kipi satır sonu tiresini siler; tire Markdown'da da yoksa tireyi koruyan sıradan anlaşılır."""
+    raw = LINES[:20] + ["dosyadaki TCK m. 220-", "221 hükümleri ile sonuca varan karar"] + LINES[20:40]
+    layout = LINES[:20] + ["dosyadaki TCK m. 220", "221 hükümleri ile sonuca varan karar"] + LINES[20:40]
+    orders = [[(1, "\n".join(raw))], [(1, "\n".join(layout))]]
+    good = karsilastir.clean("\n".join(raw))
+    for dehyph in (False, True):
+        assert not karsilastir.compare(orders, {}, good, dehyph=dehyph)["diffs"]
+        r = karsilastir.compare(orders, {}, good.replace("220-221", "220221"), dehyph=dehyph)
+        assert [(d["miss"], d["extra"]) for d in r["diffs"]] == [("-", "")] and r["loss"] == 1, r["diffs"]
 
 
 def test_paragraph_overwritten_by_its_neighbour():
