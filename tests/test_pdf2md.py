@@ -8,7 +8,7 @@
 PyMuPDF yalnız örnek PDF'leri çizmek içindir; betik onu kullanmaz. pdftotext (poppler) kuruluysa çıktı onunla
 doğrulanır.
 """
-import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, traceback
+import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, traceback
 
 import pymupdf
 
@@ -16,6 +16,10 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts
 PARA = ("Mahkemece yapılan yargılama sonunda, davacının talebinin kısmen kabulüne karar verilmiş; hüküm, "
         "taraf vekillerince süresi içinde temyiz edilmiştir. Dosyadaki yazılara, kararın dayandığı delillerle "
         "kanuni gerektirici sebeplere göre yerinde görülmeyen temyiz itirazlarının reddi gerekmiştir. ")
+
+
+# pdftotext yokken verify kendi motoruna düşer ve en çok "KABUL EDİLEBİLİR" der
+EXACT = "TAM EŞLEŞME" if shutil.which("pdftotext") else "KABUL EDİLEBİLİR"
 
 
 def run(*args, ok=True, env=None):
@@ -80,7 +84,7 @@ def test_roundtrip(tmp):
     assert r"## Karar 1: Tazminat \*özel\* \[not] a_b \#" in md
     assert "\n1\\. Rakamla başlar; **kalın** ve *italik* içerir" in md and "\n\\# Diyez" in md and "\n\\- Tire" in md
     assert "KARAR DERGISI" not in md and "Sayfa 1 / " not in md
-    assert "TAM EŞLEŞME" in run("verify", os.path.join(tmp, "temel-md", "temel.md"), pdf)
+    assert EXACT in run("verify", os.path.join(tmp, "temel-md", "temel.md"), pdf)
 
 
 def test_options(tmp):
@@ -90,7 +94,7 @@ def test_options(tmp):
     run("convert", pdf, raw, "--raw-text")
     md = open(os.path.join(raw, "secenek.md"), encoding="utf-8").read()
     assert "\\" not in md and "**" not in md
-    assert "TAM EŞLEŞME" in run("verify", os.path.join(raw, "secenek.md"), pdf)   # "# " ile başlayan gövde dahil
+    assert EXACT in run("verify", os.path.join(raw, "secenek.md"), pdf)   # "# " ile başlayan gövde dahil
     split = os.path.join(tmp, "bolunmus")
     assert "Bölünmüş     : 6 dosya" in run("convert", pdf, split, "--split-level", "2", "--page-markers",
                                            "--strip-colon")
@@ -99,7 +103,7 @@ def test_options(tmp):
     parts = sorted(os.listdir(os.path.join(split, "bolumler")))
     assert len(parts) == 6 and parts[0].startswith("01-01-karar-1"), parts
     assert "<!-- s. 1 -->" in open(os.path.join(split, "secenek.md"), encoding="utf-8").read()
-    assert "TAM EŞLEŞME" in run("verify", os.path.join(split, "secenek.md"), pdf)
+    assert EXACT in run("verify", os.path.join(split, "secenek.md"), pdf)
     run("convert", pdf, split, "--split-level", "1")          # eski bölüm dosyaları temizlenir
     assert len(os.listdir(os.path.join(split, "bolumler"))) == 1
     part = os.path.join(tmp, "aralik")
@@ -132,7 +136,7 @@ def test_browser_print(tmp):
     assert "üst/altbilgi 18," in out and "ornek.example" in out, out    # üstbilgi, altbilgi, artık işaret ×6
     md = open(os.path.join(tmp, "tarayici-md", "tarayici.md"), encoding="utf-8").read()
     assert "27.11.2026" not in md and "ornek.example" not in md, md[-400:]
-    assert "TAM EŞLEŞME" in run("verify", os.path.join(tmp, "tarayici-md", "tarayici.md"), pdf)
+    assert EXACT in run("verify", os.path.join(tmp, "tarayici-md", "tarayici.md"), pdf)
 
 
 def test_heading_after_page_break(tmp):
@@ -254,7 +258,7 @@ def test_foreign_markdown(tmp):
     md = os.path.join(tmp, "yabanci.md")
     open(md, "w", encoding="utf-8").write("Kosul 0 <i ve i <n ise dongu surer.\n\nCarpim 5 * 3 = 15 eder ve "
                                           "**karar**<sup>1</sup> budur.<br>\n\nSonuc x > 0 olur.\n")
-    assert "TAM EŞLEŞME" in run("verify", md, pdf)
+    assert EXACT in run("verify", md, pdf)
 
 
 def test_verify_without_pdftotext(tmp):
@@ -348,7 +352,7 @@ def converted(files, *options):
     return res, read(md)
 
 
-def exact(files, verdict="TAM EŞLEŞME"):
+def exact(files, verdict=EXACT):
     res = run("verify", files[2], files[0])
     assert verdict in res, res
     return res
@@ -380,6 +384,44 @@ def test_signature_line_is_kept(tmp):
         put(p, 290, 805, str(pno), 9)
     res, md = converted(draw_pdf(tmp, "imza", 6, page))
     assert md.count("Başkan Üye Üye") == 6 and "üst/altbilgi 6," in res, res
+
+    def last(p, pno):                   # altında sayfa numarası yokken de kalır, probe sorar
+        body(p, rows=38)
+        put(p, 72, 690, "Başkan          Üye          Üye")
+    files = draw_pdf(tmp, "imza2", 6, last)
+    assert "ATILMADI" in run("probe", files[0])
+    assert converted(files)[1].count("Başkan Üye Üye") == 6
+
+
+def test_headings_in_the_top_margin(tmp):
+    """Gövdeye yakın "Örnek Olay 3" ve arap rakamlı sayfada "II" sayfa numarası sanılmaz."""
+    def page(p, pno):
+        put(p, 72, 135, f"Örnek Olay {pno}")
+        body(p, top=169, rows=30)
+        put(p, 290, 805, str(pno), 9)
+    files = draw_pdf(tmp, "olay", 8, page)
+    assert converted(files)[1].count("Örnek Olay") == 8
+
+    def roman(p, pno):
+        if 1 < pno < 5:
+            put(p, 72, 80, "I" * (pno - 1), 11, "hebo")
+        body(p, top=110, rows=30)
+        put(p, 290, 805, str(pno), 9)
+    files = draw_pdf(tmp, "roma", 14, roman)
+    lines = [ln.strip("#* ") for ln in converted(files)[1].split("\n")]
+    assert all("I" * n in lines for n in (1, 2, 3)), lines[:12]
+    exact(files)
+
+
+def test_dropped_line_is_not_a_question(tmp):
+    """--drop ile atılan satır "şüpheli" listesinde kalmaz."""
+    def page(p, pno):
+        put(p, 72, 60, f"Karar Numarası: {7 * pno + 40}")
+        body(p, top=100)
+    files = draw_pdf(tmp, "suphe", 6, page)
+    assert "ATILMADI): 'Karar Numarası" in run("probe", files[0])
+    assert "ATILMADI" not in run("probe", files[0], "--drop", "^Karar Numarası")
+    assert "Karar Numarası" not in converted(files, "--drop", "^Karar Numarası")[1]
 
 
 def test_page_numbers_away_from_edge(tmp):
@@ -445,6 +487,37 @@ def test_contents_and_fee_schedule(tmp):
     assert "--keep-toc?" in exact(files, "KABUL EDİLEBİLİR")
 
 
+def test_contents_sharing_a_page_with_text(tmp):
+    """İçindekilerle aynı sayfadaki belge adı ve gövde metni atılmaz; atılmış olsaydı verify söylerdi."""
+    names = ["Taraflar", "Kiralanan", "Süre", "Kira bedeli", "Depozito", "Yan giderler", "Kullanım", "Devir", "Fesih"]
+    deal = "Kira bedeli aylık 25.000 TL olup her yıl TÜFE oranında artırılır."
+
+    def page(p, pno):
+        if pno == 1:
+            put(p, 200, 80, "KİRA SÖZLEŞMESİ", 14, "hebo")
+            for i, name in enumerate(names):
+                put(p, 72, 120 + 14 * i, f"{i + 1}. {name} {'.' * 70} {1 + i // 3}")
+            put(p, 72, 280, "Kiraya veren ile kiracı aşağıdaki şartlarda anlaşmıştır.")
+            put(p, 72, 294, deal)
+            put(p, 72, 308, "Depozito 75.000 TL'dir ve sözleşme sonunda iade edilir.")
+        else:
+            for i in range(3):
+                put(p, 72, 90 + 200 * i, f"{3 * (pno - 2) + i + 1}. {names[3 * (pno - 2) + i]}", 11, "hebo")
+                body(p, top=112 + 200 * i, rows=11)
+    files = draw_pdf(tmp, "sozlesme", 4, page)
+    res, md = converted(files)
+    assert "içindekiler 9," in res and deal in md and "KİRA SÖZLEŞMESİ" in md and "75.000" in md, (res, md[:500])
+    exact(files)
+    path = files[2][:-3] + ".rapor.json"
+    report = json.loads(read(path))
+    report["dropped"].append({"p": 1, "t": deal, "k": "icindekiler", "top": False})
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False)
+    with open(files[2], "w", encoding="utf-8") as f:
+        f.write(md.replace(deal, ""))
+    assert "25.000 TL" in exact(files, "KABUL EDİLEBİLİR")
+
+
 # ---- başlık düzeyleri ---------------------------------------------------------------------------------------
 
 def test_bookmarks_set_level_per_line(tmp):
@@ -478,6 +551,10 @@ def test_decimal_numbers_set_level(tmp):
     depth = {h: next(len(ln.split(" ")[0]) for ln in md.split("\n") if ln.lstrip("# ") == h) for h in heads[1:5]}
     assert depth[heads[1]] == depth[heads[4]] == depth[heads[2]] - 1 == depth[heads[3]] - 1, depth
     exact(files)
+    heads[2] = "1.1.1.Dar anlam"        # noktadan sonra boşluk unutulmuş
+    _, md = converted(draw_pdf(tmp, "numara2", 6, page))
+    depth = {h: next(len(ln.split(" ")[0]) for ln in md.split("\n") if ln.lstrip("# ") == h) for h in heads[2:4]}
+    assert depth[heads[2]] == depth[heads[3]], depth
 
 
 def test_statute_units(tmp):
@@ -501,6 +578,43 @@ def test_statute_units(tmp):
     assert "BİRİNCİ KISIM Genel Hükümler" in levels and "ÜÇÜNCÜ KISIM Son Hükümler" in levels, levels
     assert levels["Konu a0"] > levels["BİRİNCİ KISIM Genel Hükümler"], levels
     exact(files)
+
+
+def test_article_title_is_not_part_of_the_unit_name(tmp):
+    """Bölüm adının altındaki ortalı madde başlığı ayrı başlıktır; "BİRİNCİ AYRIM" da bölüm satırıdır."""
+    units = [("BİRİNCİ AYRIM", "Genel Hükümler", "Derneğin Adı"), ("İKİNCİ AYRIM", "Üyelik", "Üye Olma Hakkı"),
+             ("ÜÇÜNCÜ AYRIM", "Organlar", "Genel Kurul")]
+
+    def page(p, pno):
+        for text, y in zip(units[pno - 1], (90, 104, 138)):
+            put(p, 72 + (width_of(DOLU) - width_of(text, font="hebo")) / 2, y, text, 11, "hebo")
+        for i in range(2):
+            put(p, 72, 158 + 180 * i, f"Madde {2 * pno + i - 1} - Bu tüzüğün amacı üyelerin temel hak ve özgürlüklerini korumaktır ve")
+            body(p, top=172 + 180 * i, rows=9)
+    files = draw_pdf(tmp, "tuzuk", 3, page)
+    levels = {ln.lstrip("# "): len(ln.split(" ")[0]) for ln in converted(files)[1].split("\n") if ln.startswith("#")}
+    for unit, name, title in units:
+        assert levels[title] > levels[f"{unit} {name}"], levels
+    exact(files)
+
+
+def test_big_initial_and_chapter_number(tmp):
+    """İki satır boyundaki ilk harf ve bölüm numarası, yanlarındaki satırların sırasını bozmaz."""
+    def page(p, pno):
+        put(p, 72, 128, "1", 40, "hebo")
+        put(p, 110, 110, "Kamulaştırma Bedelinin", 16, "hebo")
+        put(p, 110, 128, "Tespiti Davaları", 16, "hebo")
+        put(p, 72, 227, "B", 44)
+        for i, text in enumerate(("u çalışmada kamulaştırma bedelinin tespiti davalarında", "uygulanan faiz türü ve faizin başlangıcı",
+                                  "incelenmiş, yargı kararları ışığında")):
+            put(p, 106, 200 + 13.5 * i, text)
+        put(p, 72, 240.5, "çözüm önerileri sunulmuştur.")
+        body(p, top=290, rows=20)
+    files = draw_pdf(tmp, "ilkharf", 1, page)
+    _, md = converted(files)
+    flat = " ".join(w for w in re.sub(r"[#*]", "", md).split() if w not in ("1", "B"))
+    assert "Kamulaştırma Bedelinin Tespiti Davaları" in flat, flat[:300]
+    assert "davalarında uygulanan faiz türü ve faizin başlangıcı incelenmiş, yargı" in flat, flat[:500]
 
 
 # ---- paragraflar --------------------------------------------------------------------------------------------
@@ -622,14 +736,35 @@ def test_ocr_layer_and_scans(tmp):
     assert "TARANMIŞ" not in run("probe", files[0])
 
 
+def test_few_scanned_pages(tmp):
+    """Onda birden az sayfa yalnız görselse uyarı engelleyici (büyük harfli) değildir ama sayfalar sayılır."""
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 80))
+    pix.set_rect(pymupdf.IRect(10, 10, 40, 40), (0, 0, 0))
+    png = pix.tobytes("png")
+
+    def scans(doc):
+        doc[4].insert_image(doc[4].rect, stream=png)
+    files = draw_pdf(tmp, "ekli", 20, lambda p, pno: pno == 5 or body(p), finish=scans)
+    out = run("probe", files[0])
+    assert "kısmen taranmış: s. 5 " in out and "KISMEN TARANMIŞ" not in out and "UYGUN DEĞİL" not in out, out
+    converted(files)
+    assert "s. 5 yalnız görsel" in exact(files, "KABUL EDİLEBİLİR")
+    os.remove(files[2][:-3] + ".rapor.json")            # başka araçla üretilmiş Markdown'da da sayılır
+    assert "s. 5 yalnız görsel" in exact(files, "KABUL EDİLEBİLİR")
+
+
 def test_damaged_and_miscoded(tmp):
     """Yarım inmiş dosya ve Türkçe harfleri yanlış kodlanmış metin probe'da engellenir."""
     pdf, _, _ = draw_pdf(tmp, "tam", 3, lambda p, pno: body(p))
     half = os.path.join(tmp, "yarim.pdf")
     with open(pdf, "rb") as f, open(half, "wb") as g:
-        g.write(f.read()[:-600])
-    res = subprocess.run([sys.executable, SCRIPT, "probe", half], capture_output=True, text=True, encoding="utf-8")
-    assert "HASARLI" in res.stdout + res.stderr or "PDF açılamadı" in res.stdout + res.stderr, res
+        data = f.read().rstrip()
+        g.write(data.removesuffix(b"%%EOF"))            # açılıyor ama sonu eksik
+    out = run("probe", half)
+    assert "HASARLI" in out and "UYGUN DEĞİL" in out, out
+    with open(half, "wb") as g:
+        g.write(data[:300])                             # açılmıyor
+    assert "HASARLI" in run("probe", half, ok=False)
 
     def wrong(p, pno):
         for row in range(20):
@@ -652,7 +787,8 @@ def test_cropped_pages(tmp):
     files = draw_pdf(tmp, "kesik", 4, page, finish=crop)
     _, md = converted(files)
     assert md.count("baskı işareti") == 2, md[:300]
-    exact(files)
+    assert "aktarılmadı, s. 3" in exact(files, "KABUL EDİLEBİLİR")      # yan duran 3. sayfanın metni alınmaz, söylenir
+    assert "EKSİK" not in run("verify", files[2], files[0])
 
 
 # ---- bölme --------------------------------------------------------------------------------------------------
@@ -674,6 +810,8 @@ def test_split_rerun(tmp):
     note = os.path.join(out, "bolumler", "notum.md")
     with open(note, "w", encoding="utf-8") as f:
         f.write("benim notum")
+    with open(os.path.join(out, "00-icindekiler.md"), "a", encoding="utf-8") as f:
+        f.write("- [Notum](bolumler/notum.md)\n")       # dizine elle eklenen bağlantı dosyayı bizim yapmaz
     run("convert", pdf, out, "--split-level", "1", "--end-page", "1")
     assert sorted(os.listdir(os.path.join(out, "bolumler"))) == [f"0{i}-karar-{i}-ozeti.md" for i in range(1, 5)] + ["notum.md"]
     with open(os.path.join(out, "00-icindekiler.md"), "w", encoding="utf-8") as f:
@@ -681,6 +819,18 @@ def test_split_rerun(tmp):
     assert "başka bir klasör ver" in run("convert", pdf, out, "--split-level", "1", ok=False)
     assert read(os.path.join(out, "00-icindekiler.md")) == "# Elle yazılmış dizin\n"
     assert "bir klasör değil" in run("convert", pdf, note, ok=False)
+
+
+def test_two_documents_in_one_folder(tmp):
+    """Aynı klasöre bölünmeden dönüştürülen başka belge, ötekinin bölümlerini silmez."""
+    def page(p, pno):
+        put(p, 72, 90, f"Karar {pno}", 14, "hebo")
+        body(p, top=120, rows=30)
+    a, b = draw_pdf(tmp, "a", 4, page), draw_pdf(tmp, "b", 4, page)
+    out = os.path.join(tmp, "ortak")
+    run("convert", a[0], out, "--split-level", "1")
+    run("convert", b[0], out)
+    assert os.path.exists(os.path.join(out, "00-icindekiler.md")) and len(os.listdir(os.path.join(out, "bolumler"))) == 4
 
 
 def test_split_without_that_level(tmp):
@@ -717,6 +867,139 @@ def test_verify_reports_differences(tmp):
     with open(files[2][:-3] + ".rapor.json", "w") as f:
         f.write("{bozuk")
     assert "rapor bozuk" in run("verify", files[2], files[0], ok=False)
+
+
+def replaced(files, *pairs):
+    """Markdown'da (eski, yeni) değişikliklerini yapıp verify'ı koşar, dosyayı geri yazar. Dönen: (çıktı, çıkış kodu)."""
+    md = read(files[2])
+    new = md
+    for old, text in pairs:
+        assert new.count(old) == 1, (new.count(old), old)
+        new = new.replace(old, text)
+    with open(files[2], "w", encoding="utf-8") as f:
+        f.write(new)
+    res = subprocess.run([sys.executable, SCRIPT, "verify", files[2], files[0]], capture_output=True, text=True, encoding="utf-8")
+    with open(files[2], "w", encoding="utf-8") as f:
+        f.write(md)
+    return res.stdout + res.stderr, res.returncode
+
+
+def test_verify_long_loss_in_a_long_file(tmp):
+    """Oran küçük kalsa da 40 karakterlik tek kayıp başarısızlıktır."""
+    line = "Karar tarihi: {}.03.2024, esas {} sayılı dosya incelendi ve görüşüldü."
+
+    def page(p, pno):
+        put(p, 72, 80, line.format(pno + 10, 4100 + 7 * pno))
+        body(p, rows=42)
+    files = draw_pdf(tmp, "uzunca", 40, page)
+    converted(files)
+    out, code = replaced(files, (line.format(15, 4135), ""))
+    assert code == 1 and "BAŞARISIZ" in out and "s. 5:" in out, out
+
+
+def test_verify_title_equal_to_the_header(tmp):
+    """Üstbilgiyle aynı olan başlık silinirse, atılmış üstbilgi sanılıp gözden kaçmaz."""
+    title = "KIDEM TAZMİNATI VE HAKLI NEDENLE FESİH"
+
+    def page(p, pno):
+        put(p, 72, 50, title, 9)
+        if pno == 1:
+            put(p, 72, 95, title, 14, "hebo")
+        body(p, top=130, rows=40)
+        put(p, 290, 805, str(pno), 9)
+    files = draw_pdf(tmp, "makale", 6, page)
+    converted(files)
+    exact(files)
+    out, _ = replaced(files, ("# " + title, ""))
+    assert "TAM EŞLEŞME" not in out and "EKSİK [33]" in out, out
+
+
+def test_verify_swapped_and_transposed_numbers(tmp):
+    """Yer değiştirmiş iki tutar ve tablo sayfasında rakamı kaymış sayı görünür."""
+    def page(p, pno):
+        body(p, rows=30)
+        if pno == 2:
+            put(p, 72, 540, "Davacı lehine 12.450,75 TL, davalı lehine 8.321,10 TL vekâlet ücretine hükmedilmiştir.")
+    files = draw_pdf(tmp, "tutar", 3, page)
+    converted(files)
+    out, _ = replaced(files, ("12.450,75", "@"), ("8.321,10", "12.450,75"), ("@", "8.321,10"))
+    assert "TAM EŞLEŞME" not in out and "EKSİK" in out and "12.450,75" in out and "8.321,10" in out, out
+
+    def table(p, pno):                  # hücreleri sütun sütun yazılmış tablo: iki tarafta sıra farklı
+        body(p, rows=20 if pno == 2 else 45)
+        if pno == 2:
+            for col in range(5):
+                for row in range(8):
+                    put(p, 72 + 90 * col, 420 + 14 * row + 3 * (col % 2), f"{(row + 2) * (col + 3)}.{row}{col + 1}")
+    files = draw_pdf(tmp, "cetvel", 12, table)
+    converted(files)
+    assert "sayılar tutmuyor" not in run("verify", files[2], files[0])
+    out, _ = replaced(files, ("27.71", "72.71"))
+    assert "TAM EŞLEŞME" not in out and "27.71" in out and "72.71" in out, out
+
+
+def test_verify_heading_printed_twice(tmp):
+    """Kalın görünsün diye iki kez basılmış başlığın sözleri gövdede de geçiyorsa doğru çıktı geçer, silineni kalır."""
+    head = "Davalının temyiz itirazları"
+
+    def page(p, pno):
+        body(p, rows=6)
+        if pno == 2:
+            put(p, 72, 200, head, 11, "hebo")
+            put(p, 72, 230, head + " yerinde görülmemiştir.")
+        body(p, top=260, rows=20)
+        if pno == 2:
+            put(p, 72.4, 200, head, 11, "hebo")
+    files = draw_pdf(tmp, "ciftbaslik", 4, page)
+    _, md = converted(files)
+    exact(files)
+    found = next(ln for ln in md.split("\n") if ln.strip("#* ") == head)
+    assert "TAM EŞLEŞME" not in replaced(files, (found + "\n", "\n"))[0]
+
+
+def test_verify_order_of_foreign_markdown(tmp):
+    """Metnin yarısı yer değiştirmişse eksik olmasa da SIRA FARKI ile kalır."""
+    words = "elma armut kiraz üzüm ayva incir erik nar muz limon dut vişne".split()
+    paras = [" ".join(words[(i * 5 + j * (i + 1)) % 12] + str(i) for j in range(9)) for i in range(8)]
+    pdf, _, _ = draw_pdf(tmp, "sira", 1, lambda p, pno: [put(p, 72, 100 + 40 * i, t) for i, t in enumerate(paras)])
+    path = os.path.join(tmp, "sira.md")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(paras[4:] + paras[:4]))
+    assert "SIRA FARKI" in run("verify", path, pdf, ok=False)
+
+
+def test_long_document_in_parallel(tmp):
+    """Çekirdeklere dağıtılan uzun belge sayfa sırasını korur."""
+    files = draw_pdf(tmp, "uzun", 160, lambda p, pno: (put(p, 72, 80, f"Karar metni {pno} sayılı dosyada."), body(p, rows=6)))
+    _, md = converted(files)
+    assert [int(n) for n in re.findall(r"metni (\d+) sayılı", md)] == list(range(1, 161))
+    exact(files)
+
+
+def test_options(tmp):
+    """--headings, --drop, --keep ve --dehyphenate."""
+    def page(p, pno):
+        put(p, 72, 50, "DERGİ ADI", 9)
+        put(p, 72, 90, f"Vurgu {pno}", 14, "hebo")
+        put(p, 72, 120, "Dava konusu olayda mahkemece verilen karar usul ve yasaya uygun görülme-")
+        put(p, 72, 134, "miştir.")
+        put(p, 72, 170, "Filigran satırı burada durur.")
+        body(p, top=200, rows=20)
+    files = draw_pdf(tmp, "secim", 4, page)
+    _, md = converted(files)
+    assert "# Vurgu 1" in md and "DERGİ ADI" not in md and "Filigran" in md and "görülme-miştir" in md, md[:600]
+    _, md = converted(files, "--headings", "14b=0", "--drop", "^Filigran", "--keep", "^DERGİ", "--dehyphenate")
+    assert "# " not in md and md.count("DERGİ ADI") == 4 and "Filigran" not in md, md[:600]
+    assert "görülmemiştir." in md and "görülme-" not in md, md[:600]
+    exact(files)
+
+
+def test_soft_hyphen_joins_the_word(tmp):
+    def page(p, pno):
+        for i in range(12):
+            put(p, 72, 100 + 28 * i, "Dava konusu olayda mahkemece verilen karar usul ve yasaya uygun yönet\xad")
+            put(p, 72, 114 + 28 * i, "melik hükümlerine göre verilmiştir.")
+    assert converted(draw_pdf(tmp, "yumusak", 1, page))[1].count("yönetmelik") == 12
 
 
 def test_verify_wrong_pdf(tmp):

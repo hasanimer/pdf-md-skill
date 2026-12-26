@@ -68,15 +68,81 @@ def test_turkish_letters_of_missing_font(tmp):
         x += 6
     page = first_page(raw_pdf(os.path.join(tmp, "eksik.pdf"), content, font, [descriptor]))
     assert "".join(texts(page)).replace(" ", "") == "İtirağkabuledilmiş", texts(page)
+    # bir nesnede yinelenen harf düşmez; kalın görünsün diye üst üste basılan kopya eklenmez
+    content = ("BT /F1 12 Tf 72 700 Td (al) Tj ET BT /F1 12 Tf 84 700 Td [(\xfe) -500 (\xfd) -500 (\xfe)] TJ ET "
+               + "".join(f"BT /F1 12 Tf {x} 680 Td (\xfe) Tj ET " for x in (72, 72.4)))
+    page = first_page(raw_pdf(os.path.join(tmp, "eksik2.pdf"), content, font, [descriptor]))
+    got = "".join(texts(page))
+    assert got.count("ş") == 3 and got.count("ı") == 1, texts(page)
+
+
+HELV = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"
+
+
+def mapped(tmp, content, *pairs):
+    """Harflerinin Unicode karşılığı verilen yazı tipiyle yazılmış sayfanın metinleri."""
+    table = " ".join(f"<{ord(ch):02X}> <{code}>" for ch, code in pairs)
+    cmap = ("/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange "
+            f"{len(pairs)} beginbfchar {table} endbfchar endcmap end")
+    font = HELV.replace(">>", "/ToUnicode 6 0 R>>")
+    path = raw_pdf(os.path.join(tmp, "eslem.pdf"), content, font, [f"<</Length {len(cmap)}>>\nstream\n{cmap}\nendstream"])
+    return texts(first_page(path))
+
+
+def test_letters_outside_the_basic_plane(tmp):
+    """PDFium'un iki yarım kod olarak verdiği matematik harfi tek harf olur; eşi olmayan yarım, dosyayı bozmaz."""
+    got = mapped(tmp, "BT /F1 12 Tf 72 700 Td (axb) Tj 0 -20 Td (ayb) Tj ET", ("x", "D835DC65"), ("y", "D835"))
+    assert got == ["a\U0001d465b", "a\ufffdb"], got
+    "".join(got).encode("utf-8")
+
+
+def test_ligature_keeps_all_letters(tmp):
+    """Tek biçimle basılan "ffi" ve "…" bütün harfleriyle, boşluksuz okunur."""
+    got = mapped(tmp, "BT /F1 12 Tf 72 700 Td (eWcient) Tj 0 -20 Td (son% ve) Tj ET",
+                 ("W", "006600660069"), ("%", "002E002E002E"))
+    assert got == ["efficient", "son... ve"], got
+
+
+def test_actual_text(tmp):
+    """ActualText etiketli metinde PDFium bütün harfleri aynı yere koyar: yinelenen harf düşmez, metin yinelenmez."""
+    line = "Mahkememizin 1122 sayili karari 11.11.2011 tarihlidir"
+    content = (f"BT /F1 12 Tf 72 700 Td /Span <</ActualText ({line})>> BDC ({line}) Tj EMC "
+               "0 -20 Td (onceki ) Tj /Span <</ActualText (Esas 2019/7)>> BDC (Esas ) Tj /F1 12.5 Tf (2019) Tj "
+               "/F1 12 Tf (/7) Tj EMC ( sayili) Tj ET")
+    got = texts(first_page(raw_pdf(os.path.join(tmp, "etiket.pdf"), content, HELV)))
+    assert "".join(got).replace(" ", "") == (line + "onceki Esas 2019/7 sayili").replace(" ", ""), got
+
+
+def test_negative_font_size(tmp):
+    """Eksi punto ile ters çevrilmiş koordinat birbirini götürür: yazı yataydır."""
+    page = first_page(raw_pdf(os.path.join(tmp, "eksi.pdf"),
+                              "BT /F1 -12 Tf -1 0 0 -1 72 700 Tm (duz yazi) Tj ET", HELV))
+    assert texts(page) == ["duz yazi"] and not page.rotated and round(page.pieces[0]["size"]) == 12, (texts(page), page.rotated)
+
+
+def test_form_values_and_notes(tmp):
+    """Doldurulmuş form alanı (görünümü kaydedilmemiş olsa da) ve serbest metin notu okunur; gizli alan okunmaz."""
+    def finish(doc):
+        page = doc[0]
+        for i, name in enumerate(("Ayse Yilmaz", "Mehmet Demir", "gizli deger")):
+            field = pymupdf.Widget()
+            field.field_name, field.field_type, field.field_value = f"alan{i}", pymupdf.PDF_WIDGET_TYPE_TEXT, name
+            field.rect, field.text_fontsize = pymupdf.Rect(150, 88 + 30 * i, 400, 104 + 30 * i), 11
+            page.add_widget(field)
+        _, bare, hidden = (w.xref for w in page.widgets())
+        doc.xref_set_key(bare, "AP", "null")
+        doc.xref_set_key(hidden, "F", "2")
+        page.add_freetext_annot(pymupdf.Rect(72, 300, 400, 320), "serbest not")
+    path = drawn(tmp, lambda page: page.insert_text((72, 100), "Ad Soyad:"), finish=finish)
+    got = texts(first_page(path))
+    assert sorted(got) == ["Ad Soyad:", "Ayse Yilmaz", "Mehmet Demir", "serbest not"], got
 
 
 def test_space_at_line_end(tmp):
     """Satır sonundaki boşluk (Word'de paragrafın sürdüğünü gösterir) korunur; olmayan boşluk eklenmez."""
-    def draw(page):
-        page.insert_text((72, 100), "satir suruyor ")
-        page.insert_text((72, 114), "satir bitti.")
-        page.insert_text((72, 128), "yeni satir")
-    assert texts(first_page(drawn(tmp, draw))) == ["satir suruyor ", "satir bitti.", "yeni satir"]
+    content = "BT /F1 11 Tf 72 700 Td (satir suruyor ) Tj 0 -14 Td (satir bitti.) Tj 0 -14 Td (yeni satir) Tj ET"
+    got = texts(first_page(raw_pdf(os.path.join(tmp, "bosluk.pdf"), content, HELV)))
+    assert got == ["satir suruyor ", "satir bitti.", "yeni satir"], got
 
 
 def test_hyphens(tmp):
@@ -192,12 +258,64 @@ def test_moved_text_is_not_loss():
     assert r["loss"], r
 
 
+def test_swapped_values_are_not_moved():
+    """Birbirinin yerine geçmiş iki değer yer değiştirme sayılmaz, bağlamıyla bildirilir."""
+    for a, b in (("1.500 lira", "2.500 lira"), ("12.450,75 lira", "8.321,10 lira"), ("davacı lehine", "davalı lehine")):
+        ref = LINES + [f"birinci kalem {a} hükmedildi", LINES[7], f"ikinci kalem {b} hükmedildi"]
+        md = LINES + [f"birinci kalem {b} hükmedildi", LINES[7], f"ikinci kalem {a} hükmedildi"]
+        r = compared(ref, "\n".join(md))
+        assert len(r["diffs"]) >= 2 and all(d["shown"][0] and d["shown"][1] for d in r["diffs"]), (r["diffs"], r["moved"])
+
+
+def test_paragraph_overwritten_by_its_neighbour():
+    """Benzer paragrafla ezilen metin, rastlantı ortaklıkları silinerek küçültülmez."""
+    a = "içinde başkanı genel görev sonuç üyesi onama olarak temyiz kararı kurulu"
+    b = "ceza bağlar üyesi görev onama başkanı temyiz tebliğ genel yetki dairesi"
+    r = compared(LINES + [a, b], "\n".join(LINES + [b, b]))
+    assert max(max(len(d["miss"]), len(d["extra"])) for d in r["diffs"]) >= 40, r["diffs"]
+
+
+def test_hyphen_inside_a_line_is_not_a_joined_word():
+    """--dehyphenate yalnız satır sonunda, küçük harften önce tire siler; "3-5 yıl" ile "35 yıl" aynı değildir."""
+    ref = [(1, "\n".join(["ceza 3-5", "yıl, dava-", "lının bildirdiği e-posta adresi 2019-", "2020 dönemi"] + LINES))]
+    good = karsilastir.clean("ceza 3-5 yıl, davalının bildirdiği e-posta adresi 2019-2020 dönemi" + "\n".join(LINES))
+    r = karsilastir.compare([ref], {}, good, dehyph=True)
+    assert r["joined"] == 1 and not r["diffs"], r["diffs"]
+    r = karsilastir.compare([ref], {}, good.replace("3-5", "35").replace("e-p", "ep").replace("2019-", "2019"), dehyph=True)
+    assert r["joined"] == 1 and [d["miss"] for d in r["diffs"]] == ["-"] * 3, r["diffs"]
+
+
+def test_reading_order_is_not_dragged_along():
+    """Bir sayfada yanlış seçilen okuma sırası sonrakileri de bozuyorsa tek sıra bütün belgede denenir."""
+    pages = [[f"Karar Numarası: {n}"] + ["II."] * (n == 2) + LINES[20 * n:20 * n + 20] for n in range(8)]
+    raw = [(n + 1, "\n".join(p[1:] + p[:1])) for n, p in enumerate(pages)]
+    layout = [(n + 1, "\n".join(p)) for n, p in enumerate(pages)]
+    r = karsilastir.compare([raw, layout], {}, karsilastir.clean("\n".join("\n".join(p) for p in pages)))
+    assert not r["diffs"] and not r["moved"], (r["diffs"], r["moved"])
+
+
+def test_header_printed_twice_after_a_short_page_end():
+    """Önceki sayfa kısa bir satırla ("IV") bitse de iki kez basılmış üstbilginin kopyası başvurudan çıkar."""
+    head = "KARAR DERGİSİ 2015-2020"
+    line = {"t": head, "k": "kenar", "top": True}
+    pages = [(1, "\n".join([head] + LINES[:20] + ["IV"])), (2, "\n".join([head, head])),
+             (3, "\n".join([head] + LINES[20:60]))]
+    dropped = {1: [line, {**line, "k": "cift", "top": False}], 2: [line], 3: [line]}
+    md = "\n".join(LINES[:20] + ["IV"] + LINES[20:60])
+    r = karsilastir.compare([pages], dropped, karsilastir.clean(md))
+    assert not r["diffs"], r["diffs"]
+
+
 def test_dropped_lines_leave_the_reference():
     line = {"t": "KARAR DERGİSİ 12", "k": "kenar", "top": True, "p": 1}
     r = compared([line["t"]] + LINES, "\n".join(LINES), [line])
     assert not r["diffs"] and r["removed"]["kenar"] == 14 and not r["unfound"], r["removed"]
-    r = compared([line["t"]] * 2 + LINES, "\n".join(LINES), [line])        # iki kez basılmış üstbilgi
-    assert not r["diffs"], r["diffs"]
+    twice = compared([line["t"]] * 2 + LINES, "\n".join(LINES), [line, {**line, "k": "cift"}])
+    assert not twice["diffs"], twice["diffs"]
+    again = compared([line["t"]] * 2 + LINES, "\n".join(LINES), [{**line, "k": "cift", "top": False}])
+    assert [d["miss"] for d in again["diffs"]] == ["KARARDERGİSİ12"], again["diffs"]      # başlığın ikisi birden gitmez
+    title = compared([line["t"]] * 2 + LINES, "\n".join(LINES), [line])    # üstbilgiyle aynı başlık silinmiş
+    assert [d["miss"] for d in title["diffs"]] == ["KARARDERGİSİ12"], title["diffs"]
     r = compared(LINES, "\n".join(LINES), [line])
     assert len(r["unfound"]) == 1
 

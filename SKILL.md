@@ -20,7 +20,7 @@ Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır
 - **Sonuç** ve **Uyarılar** — önce bunlara bak. Sonuç `UYGUN` değilse Uyarılar satırındaki büyük harfli sözcük 2. adımdaki yolu seçer; aşağıdaki kararlara ancak bu betikle devam edeceksen gerek var.
 - **Başlık adayları** — her stilin (`16b` = 16 punto kalın) önerilen düzeyi ve ilk örnek satırı. Örnek gerçekten o düzeyde bir başlık mı? Kapak yazısı, imza bloğu ya da vurgu amaçlı kalın satır başlık sanılmışsa `--headings` ile düzelt (`22b=0` stili başlıktan çıkarır). `[yer imi]` işaretli düzeyler PDF'in kendi yer imlerinden gelir; onlara güven.
 - **Satırdan bulunan düzeyler** — aynı stildeki başlıkların düzeyi yer iminden, ondalık numaradan (`2.1.3`) ya da kanun düzeninden (kısım, bölüm) ayrıca düzeltilir. `--headings` ile düzey verdiğin stilde bu düzeltme yapılmaz; stil listesi yalnız yanlış olan stilleri içersin.
-- **Yer imi** — ilk yer iminin sayfası gövdenin başladığı yerdir; öncesi kapaksa `--start-page` ile atla. Kapak atılınca önerilen düzeyler kayar: `probe`u aynı `--start-page` ile yeniden çalıştır.
+- **Yer imi** — ilk yer iminin sayfası gövdenin başladığı yerdir; öncesi yalnız kapaksa `--start-page` ile atla. İçindekiler sayfasını atlama: betik onu kendisi atar, numaralı başlıkları da oradan tanır. Kapak atılınca önerilen düzeyler kayar: `probe`u aynı `--start-page` ile yeniden çalıştır.
 - **Üst/altbilgi (atılacak)** — listede gövde ya da başlık satırı varsa `--keep '<regex>'` ile koru. Karar künyesi (`E. 2019/7 K. 2020/9`), imza satırı ya da numaralı başlık her sayfanın başına veya sonuna düştüğü için üstbilgiye benzer; bunlar **(şüpheli, ATILMADI)** listesine düşer ve metinde kalır. O listede gerçek bir üstbilgi varsa ya da hiç yakalanmamış bir altbilgi görüyorsan `--drop '<regex>'` ekle. `--drop` yalnız regex'in eşleştiği satırları atar.
 - **İçindekiler** — noktalı içindekiler satırları atılır; yanlışsa (dizin, noktalı form) `--keep-toc`.
 
@@ -28,14 +28,17 @@ Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır
 
 ## 2. Yolu seç
 
+Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `TARANMIŞ`, `OCR KATMANI`, sonra ötekiler. `KISMEN TARANMIŞ`, `TABLO` ya da `ÇOK SÜTUN` ile birlikte çıkarsa o satırın yolunu izle; yalnız görsel olan sayfaları ayrıca OCR'dan geçir ya da aktarılmadıklarını teslimde say.
+
 | Uyarılar satırında | Yol |
 |---|---|
 | (Sonuç `UYGUN`) | 3. adım. Küçük harfli uyarılar (birkaç sayfada yan yana blok, görsel, döndürülmüş metin, az sayıda OCR'li ya da yalnız görsel sayfa) kayıp bildirir: o sayfaları 5. adımda gözle denetle ve teslimde söyle. |
 | `TARANMIŞ`, `KISMEN TARANMIŞ` | Marker ile dönüştür: `uvx --python 3.12 --from marker-pdf marker_single girdi.pdf --output_dir cikti`. İlk çalıştırmada birkaç GB model indirir; kullanıcıdan onay al. OCR'li çıktı `verify` ile denetlenemez (karşılaştırılacak metin katmanı yok): birkaç sayfayı PDF görüntüsüyle gözle karşılaştır ve kullanıcıya OCR hatası olabileceğini söyle. `KISMEN TARANMIŞ` belgede metinli sayfalar yeterliyse 3. adımla sürebilirsin; aktarılmayan sayfaların listesini teslimde ver. |
 | `OCR KATMANI` | Sayfalar taranmış, metni OCR'dan geliyor. Üç sayfayı PDF görüntüsüyle karşılaştır. Metin düzgünse 3. adım; `verify` OCR hatasını göremez, teslimde söyle. Bozuksa `TARANMIŞ` yolu. |
-| `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40`. Bu çıktıda `BAŞARISIZ` ya da `SIRA FARKI` beklenir: araç blokları başka sıraya koyar, üst/altbilgiyi atar, tabloyu yeniden biçimler. Hükme değil listeye bak. Her `EKSİK` ve `FAZLA` parçayı Markdown'da ara; gerçekten yok olan ya da iki kez yazılmış metin yoksa teslim et ve kalan farkları kullanıcıya say. |
+| `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40`. Bu çıktıda `BAŞARISIZ` ya da `SIRA FARKI` beklenir: araç blokları başka sıraya koyar, üst/altbilgiyi atar, tabloyu yeniden biçimler. Hükme değil listeye bak. Her `EKSİK` ve `FAZLA` parçayı Markdown'da ara, `UYARI` satırındaki yalnız görsel sayfaları da say; gerçekten yok olan ya da iki kez yazılmış metin yoksa teslim et ve kalan farkları kullanıcıya say. |
 | `YANLIŞ KODLAMA` | Metin katmanında `ı`, `ş`, `ğ` yerine `ý`, `þ`, `ð` var. 3. adımla dönüştür, `verify`ı çalıştır, **ondan sonra** Markdown'da bu altı harfi değiştir (`ý→ı þ→ş ð→ğ Ý→İ Þ→Ş Ð→Ğ`) ve teslimde söyle. |
-| `HASARLI` | Dosyanın sonu eksik. Kullanıcıdan dosyayı yeniden indirmesini iste. |
+| `HASARLI` ya da `HATA: PDF açılamadı` | Dosya eksik inmiş ya da bozuk. Kullanıcıdan yeniden indirmesini iste. |
+| `HATA: PDF parola korumalı` | Kullanıcıdan parolasız bir kopya iste. |
 | `BOŞ` | Belgede metin de görsel de yok; kullanıcıya bildir. |
 
 ## 3. Dönüştür
@@ -66,11 +69,14 @@ uv run <skill>/scripts/pdf2md.py verify <çıktı>/<ad>.md girdi.pdf
 
 Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. Bu adım `TAM EŞLEŞME` ile ya da `KABUL EDİLEBİLİR` sonucunda `--show`u fark sayısına çıkarıp listelenen **her** farkı ve her `UYARI` satırını açıkladığında biter.
 
-- "Bilerek atılan, karşılaştırma dışı" satırlarını oku: orada sayılan üst/altbilgi ve `--drop` kalemleri gerçekten atılması gereken satırlar mı? Atılan satırlar fark olarak görünmez; bu liste tek denetim noktasıdır. Rakamı değişen kalıbın yanında gerçek iki örnek ve sayfası yazar.
+- "Bilerek atılan, karşılaştırma dışı" satırlarını oku: orada sayılan üst/altbilgi, `--drop` ve döndürülmüş metin kalemleri gerçekten atılması gereken satırlar mı? Atılan satırlar fark olarak görünmez; bu liste tek denetim noktasıdır. Rakamı değişen kalıbın yanında gerçek iki örnek ve sayfası yazar.
 - `EKSİK` PDF'te olup Markdown'da olmayan, `FAZLA` Markdown'da olup PDF'te olmayan metindir; ikisi yan yanaysa biri ötekinin yerine geçmiştir. ▶ işaretinden önceki metin farkın yeridir. Rakam farkını (tarih, tutar, madde no) her zaman PDF'in o sayfasından denetle.
-- `YERİ FARKLI`: aynı metin iki tarafta da var, sırası değişik. Tablo hücresi, formül ve satıra sonradan basılmış simgede olağandır. Birini Markdown'da okuyup doğrula.
+- `YERİ FARKLI`: aynı metin iki tarafta da var, sırası değişik. Tablo hücresi, formül ve satıra sonradan basılmış simgede olağandır. Birini Markdown'da okuyup doğrula. İki değer birbirinin yerine geçmişse bu listede değil, `EKSİK` ve `FAZLA` çiftleri olarak görünür.
+- `UYARI: yeri farklı metinde sayılar tutmuyor`: tablo ya da formül sayfasında bir sayının rakamları değişmiş veya bölünmüş olabilir (`10` ile `6`, aslında 10⁶). Uyarıdaki sayıları PDF'in o sayfasından tek tek denetle.
 - Zararsız fark: madde imi ve onay işareti (`✓`), pdftotext'in böldüğü ya da birleştirdiği noktalama.
 - `UYARI … içindekiler sanılıp atılan … satır gövdede geçmiyor`: atılan liste gerçekten içindekiler tablosuysa zararsız; ek listesi, tarife ya da dizinse `--keep-toc` ile yeniden dönüştür.
+- `UYARI … döndürülmüş satır aktarılmadı`: yan yazılmış metin (dönük tablo, kenar notu) Markdown'da yoktur; içeriği önemliyse o sayfaları teslimde say.
+- `FAZLA` bir bölüm PDF'te görünmüyorsa kapatılmış bir katmandan (taslak notu, filigran) gelmiş olabilir; `--drop` ile at.
 - `SIRA FARKI` ya da iç içe geçmiş bloklar: belge çok sütunludur; 2. adımdaki `ÇOK SÜTUN` yoluna geç.
 - `BAŞARISIZ`: nedeni bulunmadan teslim edilmez.
 

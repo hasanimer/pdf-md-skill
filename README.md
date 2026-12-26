@@ -54,7 +54,8 @@ Tüm seçenekler: `probe --help`, `convert --help`, `verify --help`.
 Dosya biçimini (sıkıştırma, şifreleme, yazı tipleri, bozuk dosyanın onarımı) Google'ın PDFium'u çözer. `pdfmotor.py` onun üstünde şunları yapar:
 
 - harfleri taban çizgisine ve boşluklara göre satır parçalarına toplar; punto, kalın ve italik bilgisini harf düzeyinde verir,
-- PDFium'un bıraktığı eksikleri giderir: gömülü olmayan yazı tiplerinde sessizce kaybolan `İ`, `ş`, `ğ` harfleri, satır sonu tiresi ve yumuşak tire ayrımı, satır sonu boşluğu,
+- PDFium'un bıraktığı eksikleri giderir: gömülü olmayan yazı tiplerinde sessizce kaybolan `İ`, `ş`, `ğ` harfleri, satır sonu tiresi ve yumuşak tire ayrımı, satır sonu boşluğu, iki yarım kod olarak gelen matematik harfleri,
+- doldurulmuş form alanlarını ve sayfaya yazılmış notları da sayfanın metni olarak okur,
 - görünmez OCR katmanını, döndürülmüş metni, görselleri ve çizgili tabloları bildirir.
 
 Başka bir projede kullanmak için `scripts/pdfmotor.py` dosyasını kopyalayıp `pypdfium2` kurmak yeterlidir:
@@ -79,7 +80,10 @@ Taranmış, çok sütunlu ve tablo yoğun belgeler kapsam dışıdır; `probe` b
 - Paragraf sınırları ve başlık düzeyleri sezgiseldir; `verify` yalnız metnin eksiksizliğini ölçer.
 - Tablolar düz metne dönüşür, görseller aktarılmaz.
 - Dipnotlar sayfadaki yerlerinde kalır: sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir.
+- Bölüm başındaki birkaç satır boyundaki ilk harf, satırlarının başına değil taban çizgisinin satırına düşer.
+- PDF'te kapatılmış katmanlardaki (taslak notu gibi) metin de aktarılır; `verify` onu `FAZLA` diye gösterir.
 - Dipnot işaretleri `<sup>` olur (`karar<sup>1</sup>`); öteki üst ve alt simgeler düz metin olarak satıra katılır (`H₂O` → `H2O`).
+- Yan yazılmış metin aktarılmaz; `probe` ve `verify` sayfasıyla bildirir.
 - OCR katmanlı taramalarda `verify` aktarımı ölçer, OCR'ın harfleri doğru okuyup okumadığını ölçmez.
 
 ## Testler

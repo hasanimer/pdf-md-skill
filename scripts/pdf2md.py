@@ -20,15 +20,16 @@ from pdfmotor import Document, PdfError
 SYMBOL_FONTS = ("opensymbol", "symbol", "wingdings", "webdings", "zapfdingbats", "dingbats")
 OMISSION = re.compile(r"^[\[(]?\s*(…|\.{3,})\s*[\])]?$")   # tek başına duran atlama işareti
 TOC_LINE = re.compile(r"(\.{4,}|…{2,}|(\. ){4,}|_{4,})[\s\u200b.…]*(\d+|[ivxlcdm]+)[\s\u200b]*$", re.I)
+TOC_HEAD = re.compile(r"(i\u0307?çindekiler|contents|tableofcontents)")
 PAGE_NO = re.compile(r"^(sayfa|page|s\.|p\.)?\s*[-–—]?\s*\d+\s*([/|]\s*\d+)?\s*[-–—]?$", re.I)
 SENT_END = re.compile(r"[.:;!?…]['\"”’)\]]?$")
 SMALL = 0.9             # gövdeden bu kadar punto küçük satır dipnot sayılır
 NOTE_NO = re.compile(r"\(?(\d{1,4})\)?\s?\D")
 LIST_NO = re.compile(r"(\(?\d{1,3}[.)]|\(\d{1,3}\)|\(?[a-zçğıöşü]\)|[-–])\s", re.I)
-DECIMAL_NO = re.compile(r"(\d{1,2}(?:\.\d{1,2})*)\.?\s+\S")
+DECIMAL_NO = re.compile(r"(\d{1,2}(?:\.\d{1,2})*)(?:\.?\s+\S|\.(?=[^\W\d_]))")
 CASE_NO = re.compile(r"\b(E|K|Esas|Karar)\b\D{0,8}\d{4}\s*/\s*\d+")
 ARTICLE = re.compile(r"(MADDE|Madde)\s+\d")
-UNIT = re.compile(r"(?:\w+ )?\w+(?:NC[İIUÜ]|nc[iıuü]) (KİTAP|KISIM|BÖLÜM|AYIRIM|Kitap|Kısım|Bölüm|Ayırım)\W*(?:\(\d+\)\W*)*$")
+UNIT = re.compile(r"(?:\w+ )?\w+(?:NC[İIUÜ]|nc[iıuü]) (KİTAP|KISIM|BÖLÜM|AYI?RIM|Kitap|Kısım|Bölüm|Ayı?rım)\W*(?:\(\d+\)\W*)*$")
 RTL = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff](?:[^\w\n]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff])*")
 SUPERSCRIPT = re.compile(r"(?=.*[\d*∗†‡])[\d*∗†‡,()\s]{1,9}$")
 BAND = 0.12             # sayfanın üst ve alt kuşağı (üstbilgi/altbilgi aranır)
@@ -92,6 +93,9 @@ def page_rows(pieces):
         """Üst/alt simge satırının içinde durur. Satıra dikeyde yalnız kısmen değen ve yatayda metnin üstüne binen
         parça ayrı bir satırdır (ör. sayfa sonunda kesilmiş satırdan artan dipnot işareti ile altındaki altbilgi)."""
         shared = min(big["y1"], small["y1"]) - max(big["y0"], small["y0"])
+        if any(len("".join(s["text"] for s in p["spans"]).strip()) > 12 and min(q["x1"], p["x1"]) - max(q["x0"], p["x0"]) > 2
+               for q in big["pieces"] for p in small["pieces"]):
+            return False
         return small["size"] <= 0.8 * big["size"] and abs(big["base"] - small["base"]) <= 0.6 * big["size"] and shared > 0 \
             and (shared >= 0.8 * min(big["y1"] - big["y0"], small["y1"] - small["y0"])
                  or not any(min(q["x1"], p["x1"]) - max(q["x0"], p["x0"]) > 2 for q in big["pieces"] for p in small["pieces"]))
@@ -317,8 +321,11 @@ def page_numbers(pages, body):
                 found["roma", ln["page"] - number].add(id(ln))
             elif PAGE_NO.match(ln["text"]) and not BAND <= ln["rel_y"] <= 1 - WIDE_BAND:
                 found["sayı", ln["page"] - int(re.search(r"\d+", text).group())].add(id(ln))
-    return set().union(*(ids for (kind, _), ids in found.items()
-                         if len(ids) >= (3 if kind == "roma" else max(3, 0.1 * len(pages)))))
+    page_of = {id(ln): ln["page"] for lines in pages for ln in lines}
+    arabic = set().union(*(ids for (kind, _), ids in found.items() if kind == "sayı" and len(ids) >= max(3, 0.1 * len(pages))))
+    numbered = {page_of[i] for i in arabic}     # sayfasında zaten numara olan Roma rakamı bölüm başlığıdır
+    return arabic.union(*(ids for (kind, _), ids in found.items()
+                          if kind == "roma" and len(ids) >= 3 and not numbered & {page_of[i] for i in ids}))
 
 
 def find_furniture(pages, body, leading, keep_rx):
@@ -330,6 +337,7 @@ def find_furniture(pages, body, leading, keep_rx):
             if len(ln["text"]) < 200 and not any(rx.search(ln["text"]) for rx in keep_rx):
                 seen[furniture_key(ln["text"]), BAND <= ln["rel_y"] <= 1 - BAND].append(ln)
     drop, suspects = page_numbers(pages, body), collections.defaultdict(list)
+    numbered = {ln["page"] for lines in pages for ln in lines if id(ln) in drop}
     if npages < 3:
         return {id(ln) for lns in seen.values() for ln in lns if PAGE_NO.match(ln["text"])}, suspects
     for (key, inner), lns in seen.items():
@@ -342,7 +350,7 @@ def find_furniture(pages, body, leading, keep_rx):
         # değişen künye ("E. 2019/7 K. 2020/9") ve olağan kuşağın dışında yinelenen satır ("Başkan Üye Üye").
         varies = len({ln["text"] for ln in lns}) > 1 and not all(PAGE_NO.match(ln["text"]) for ln in lns)
         heading_like = [ln for ln in lns if ln["size"] > body[0] + 0.4 or (ln["allbold"] and not body[1])]
-        if inner and not follows_page(lns) \
+        if inner and (not follows_page(lns) or varies and sum(ln["page"] in numbered for ln in lns) > len(lns) / 2) \
                 or varies and len(heading_like) > len(lns) / 2 and lns[0]["rel_y"] < 0.5 \
                 or varies and own_numbers(lns):
             suspects[key] += lns
@@ -352,23 +360,31 @@ def find_furniture(pages, body, leading, keep_rx):
 
 
 def find_toc_lines(pages, npages):
-    """İçindekiler satırları: noktalı satır yoğun sayfalarda. Sayfanın çoğu içindekilerse tümü."""
-    drop = set()
+    """İçindekiler satırları: noktalı satır yoğun sayfalarda. Sayfanın çoğu içindekilerse aradaki satırlar da."""
+    drop, runs = set(), []
     for lines in pages:
         rows = [ln for ln in lines if ln["text"]]
         at = [i for i, ln in enumerate(rows) if TOC_LINE.search(ln["text"])]
         if len(at) < 5:
             continue
-        # Sayfa numarası azalmaz ve sayfa sayısını aşmaz; ücret ya da miktar listesi içindekiler değildir.
-        nums = [int(n) for n in (TOC_LINE.search(rows[i]["text"]).group(3) for i in at) if n.isdigit()]
+        if runs and runs[-1][-1][0][0]["page"] == rows[0]["page"] - 1:
+            runs[-1].append((rows, at))
+        else:
+            runs.append([(rows, at)])
+    for run in runs:
+        # Sayfa numarası azalmaz ve sayfa sayısını aşmaz; ücret ya da miktar listesi ve dizin içindekiler değildir.
+        nums = [int(n) for rows, at in run for n in (TOC_LINE.search(rows[i]["text"]).group(3) for i in at) if n.isdigit()]
         if nums and (sum(b >= a for a, b in zip(nums, nums[1:])) < 0.6 * (len(nums) - 1)
                      or max(nums) - min(nums) > 2 * npages):
             continue
-        if len(at) >= 0.5 * len(rows):
-            at = range(len(rows))
-        else:       # iki girdinin arasında kalan bir iki satır, sarılmış girdinin başıdır
-            at = at + [k for i, j in zip(at, at[1:]) if j - i <= 3 for k in range(i + 1, j)]
-        drop |= {id(rows[i]) for i in at}
+        for k, (rows, at) in enumerate(run):
+            if len(at) >= 0.5 * len(rows):
+                # Son noktalı satırdan sonrası gövdedir. İlk sayfada öncesi de öyledir: atılma "İÇİNDEKİLER" satırından başlar.
+                start = 0 if k else next((i for i in range(at[0]) if TOC_HEAD.match(squash(rows[i]["text"]))), at[0])
+                at = range(start, at[-1] + 1)
+            else:       # iki girdinin arasında kalan bir iki satır, sarılmış girdinin başıdır
+                at = at + [k for i, j in zip(at, at[1:]) if j - i <= 3 for k in range(i + 1, j)]
+            drop |= {id(rows[i]) for i in at}
     return drop
 
 
@@ -423,6 +439,12 @@ def heading_map(lines, toc, body, overrides):
     return mapping, stats, anchored
 
 
+def found_levels(rows):
+    """"51 (h3–h5)": satır sayısı ve düzeyleri."""
+    levels = sorted({ln["lv"] for ln in rows})
+    return f"{len(rows)} (h{levels[0]}" + (f"–h{levels[-1]})" if len(levels) > 1 else ")") if levels else ""
+
+
 def bookmark_levels(rows, toc):
     """Yer imi başlığı sayfasında bulunur; satırlarına düzeyi ve sırası işlenir. Başlık birkaç satıra sarılmış olabilir."""
     by_page, found = collections.defaultdict(list), 0
@@ -443,7 +465,7 @@ def bookmark_levels(rows, toc):
                     ln["lv"], ln["mark"] = min(level, 6), n
                 found += 1
                 break
-    return found
+    return f"{found}/{len(toc)}" if found else ""
 
 
 def number_levels(rows, hmap, dropped):
@@ -461,49 +483,59 @@ def number_levels(rows, hmap, dropped):
             found.append((m.group(1).count(".") + 1, level, ln))
     deep = [x for x in found if x[0] >= 2]
     if len({depth for depth, _, _ in found}) < 2 or len(deep) < 3:
-        return 0
+        return ""
     top = min(depth for depth, _, _ in deep)
     levels = collections.Counter(level for depth, level, _ in deep if depth == top and level)
     base = levels.most_common(1)[0][0] if levels else 2
-    for depth, _, ln in found:
+    base = max(top, min(base, 6 - max(depth for depth, _, _ in deep) + top))
+    for depth, level, ln in found:
         if depth >= top:
             ln["lv"] = min(6, base + depth - top)
-    return sum(depth >= top for depth, _, _ in found)
+        elif level >= base and re.match(r"\d+\.", ln["text"]):
+            ln["lv"] = base - top + depth
+    return found_levels([ln for depth, _, ln in found if depth >= top])
 
 
 def statute_levels(rows, hmap, geo):
     """Kanun düzeni: ortalı "BİRİNCİ KISIM" satırı ve altındaki adı, gövdeyle aynı stilde de olsa başlıktır.
 
     Birimle adı tek başlık olur; madde adı birimlerin altında kalır."""
-    ranks = {"KİTAP": 0, "KISIM": 1, "BÖLÜM": 2, "AYIRIM": 3}
+    ranks = {"KİTAP": 0, "KISIM": 1, "BÖLÜM": 2, "AYIRIM": 3, "AYRIM": 3}
     middle = (geo["left"] + geo["right"]) / 2
 
     def centred(ln):
         return abs((ln["x0"] + ln["x1"]) / 2 - middle) < 0.04 * geo["width"] and ln["x0"] > geo["left"] + 0.08 * geo["width"]
 
+    def follows(a, b):                  # sarılmış başlığın sonraki satırı
+        return a["page"] == b["page"] and style_of(a) == style_of(b) and b["base"] - a["base"] < 1.8 * b["size"]
+
     units = [(i, ranks[m.group(1).replace("i", "İ").upper()]) for i, ln in enumerate(rows)
              if (m := UNIT.match(ln["text"])) and centred(ln) and "mark" not in ln]
     if len(units) < 3 or sum(bool(ARTICLE.match(ln["text"])) for ln in rows) < 5:
-        return 0
+        return ""
     top = min(rank for _, rank in units)
     base = next((hmap[style_of(rows[i])] for i, rank in units if rank == top and hmap.get(style_of(rows[i]))),
                 max((hmap[k] for k in hmap if k[0] > geo["size"] + 0.4), default=0) + 1)
+    base = min(base, max(1, 6 - len({rank for _, rank in units})))
     depth = {rank: min(6, base + n) for n, rank in enumerate(sorted({rank for _, rank in units}))}
     last = min(6, max(depth.values()) + 1)
     for i, rank in units:
         rows[i]["lv"], rows[i]["mark"] = depth[rank], ("birim", i)
-        for ln in rows[i + 1:i + 4]:        # birimin adı: hemen altındaki ortalı satırlar
+        for j in range(i + 1, min(i + 4, len(rows))):        # birimin adı: hemen altındaki ortalı satırlar
+            ln = rows[j]
+            if j > i + 1 and ln["base"] - rows[j - 1]["base"] > 1.4 * (rows[i + 1]["base"] - rows[i]["base"]):
+                break
             if ln["page"] != rows[i]["page"] or not centred(ln) or "mark" in ln or UNIT.match(ln["text"]) \
                     or ARTICLE.match(ln["text"]):
                 break
             ln["lv"], ln["mark"] = depth[rank], ("birim", i)
-    named = 0
-    for title, article in zip(rows, rows[1:]):
+    named = []
+    for prev, title, article in zip([None] + rows, rows, rows[1:]):
         if ARTICLE.match(article["text"]) and 0 < hmap.get(style_of(title), 0) < last and "lv" not in title \
-                and not ARTICLE.match(title["text"]) and not centred(title):
+                and not ARTICLE.match(title["text"]) and not (centred(title) and prev and follows(prev, title)):
             title["lv"] = last
-            named += 1
-    return len(units) + named
+            named.append(title)
+    return found_levels([rows[i] for i, _ in units] + named)
 
 
 def refine_levels(lines, toc, dropped, hmap, geo, overrides):
@@ -813,7 +845,8 @@ def clear_previous(outdir, base, source, names):
         with open(os.path.join(outdir, "00-icindekiler.md"), encoding="utf-8") as f:
             text = f.read()
         m = re.search(r"(?m)^Kaynak: `(.+)`$", text)
-        owner, old = m.group(1) if m else "", {"00-icindekiler.md", *re.findall(r"\]\((bolumler/[^)/]+\.md)\)", text)}
+        owner = m.group(1) if m else ""
+        old = {"00-icindekiler.md", *re.findall(r"\]\((bolumler/\d{2,}(?:-\d{2,})*-[a-z0-9-]+\.md)\)", text)}
     except (OSError, UnicodeDecodeError):
         owner, old = None, set()
     if "00-icindekiler.md" in names and owner not in (None, source):
@@ -823,8 +856,8 @@ def clear_previous(outdir, base, source, names):
         old = set()
     try:
         with open(os.path.join(outdir, base + ".rapor.json"), encoding="utf-8") as f:
-            old |= set(json.load(f).get("files", []))
-    except (OSError, ValueError, AttributeError, TypeError):
+            old = set(json.load(f)["files"])       # rapor varsa kesin liste odur; dizine kullanıcı da bağlantı eklemiş olabilir
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
         pass
     for name in old - set(names):       # yalnız kendi yazdıkları; klasördeki öteki dosyalara dokunulmaz
         if re.fullmatch(r"00-icindekiler\.md|bolumler/[^/\\]+\.md", name) and os.path.isfile(os.path.join(outdir, name)):
@@ -841,6 +874,11 @@ def open_pdf(path):
     except PdfError as exc:
         if exc.reason == "password":
             die("PDF parola korumalı; önce parolasız bir kopya gerekir.")
+        with open(path, "rb") as f:
+            head = f.read(1024)
+            f.seek(max(0, os.path.getsize(path) - 2048))
+            if b"%PDF-" in head and b"%%EOF" not in f.read():
+                die("PDF açılamadı. HASARLI: dosyanın sonu eksik (yarım inmiş olabilir); yeniden indir")
         die(f"PDF açılamadı: {exc}")
 
 
@@ -872,6 +910,8 @@ def prepare(args):
     every = [ln for lines in pages for ln in lines]
     body = body_key_of(every)
     furn, suspects = find_furniture(pages, body, rough_leading(pages), keep_rx)
+    suspects = {key: rest for key, lns in suspects.items()
+                if (rest := [ln for ln in lns if not any(rx.search(ln["text"]) for rx in drop_rx)])}
     toc_lines = set() if args.keep_toc else find_toc_lines(pages, npages)
     dropped, kept = [], []
     for ln in every:
@@ -903,7 +943,7 @@ def prepare(args):
             own[ln["page"]] += len(ln["text"])
     scanned, blank = image_only(doc, info, own)
     return {"doc": doc, "npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
-            "doubled": [{"p": ln["page"], "t": t, "k": "cift", "top": True} for ln in every for t in ln["twice"]],
+            "doubled": [{"p": ln["page"], "t": t, "k": "cift", "top": False} for ln in every for t in ln["twice"]],
             "suspects": suspects, "multicol": [page["no"] for page in info if page["multicol"]], "imageonly": scanned,
             "blank": blank, "ocr": [page["no"] for page in info if page["hidden"] > 0.5], "body": body, "toc": toc,
             "hmap": {k: v for k, v in hmap.items() if v > 0}, "allmap": hmap, "stats": stats,
@@ -965,8 +1005,7 @@ def cmd_probe(args):
     for key in sorted(st["stats"], key=lambda k: (-k[0], not k[1])):
         mark = " [yer imi]" if key in st["anchored"] else ""
         print(f"  {fmt_key(key):>7} → {st['allmap'].get(key, 0)}{mark} | {st['stats'][key]['n']:>6} | {st['stats'][key]['sample']}")
-    print("Satırdan bulunan düzeyler: " + (", ".join(f"{k} {n}" + (f"/{len(toc)}" if k == "yer imi" else "")
-                                                    for k, n in st["refined"].items() if n) or "yok"))
+    print("Satırdan bulunan düzeyler: " + (", ".join(f"{k} {n}" for k, n in st["refined"].items() if n) or "yok"))
     print(f"Paragraf     : satır sonu boşluk %{100 * geo['space_ratio']:.0f}, sağ kenara dayanan %{100 * geo['full_ratio']:.0f} "
           f"→ kip: {pick_para_mode(geo)}")
     print(f"Örneklem ({len(sample)} sayfa): {images} görsel, {tables} tablo")
@@ -979,8 +1018,10 @@ def cmd_probe(args):
         warns.append("TARANMIŞ: metin katmanı yok")
         blocking = True
     elif io:
-        warns.append(f"KISMEN TARANMIŞ: s. {page_list(io)} yalnız görsel; bu sayfaların metni aktarılmaz")
-        blocking = blocking or len(io) > 0.1 * span
+        big = len(io) > 0.1 * span
+        warns.append(f"{'KISMEN TARANMIŞ' if big else 'kısmen taranmış'}: s. {page_list(io)} yalnız görsel; "
+                     "bu sayfaların metni aktarılmaz")
+        blocking = blocking or big
     if doc.truncated:
         warns.append("HASARLI: dosyanın sonu eksik (yarım inmiş olabilir); yeniden indir")
         blocking = True
@@ -1061,7 +1102,7 @@ def cmd_convert(args):
     try:
         os.makedirs(os.path.join(args.outdir, "bolumler") if nfiles else args.outdir, exist_ok=True)
         for name, text in files.items():
-            with open(os.path.join(args.outdir, name), "w", encoding="utf-8") as f:
+            with open(os.path.join(args.outdir, name), "w", encoding="utf-8", errors="replace") as f:
                 f.write(text)
     except OSError as exc:
         die(f"çıktı yazılamadı: {exc}")
@@ -1130,10 +1171,65 @@ def read_text(path):
 
 
 def lost_toc_lines(dropped, b, ignore):
-    """İçindekiler sanılıp atılmış ama başlığı gövdede geçmeyen satırlar. Azı olağandır (yazım farkı)."""
-    entries = [d for d in dropped if d["k"] == "icindekiler" and TOC_LINE.search(d["t"])]
+    """İçindekiler sanılıp atılmış ama gövdede geçmeyen satırlar. Noktalı satırda azı olağandır (yazım farkı);
+    sayfanın ilk noktalı satırından önceki ya da sonuncusundan sonraki düz satırda tek satır bile bildirilir."""
+    pages, plain = collections.defaultdict(list), []
+    for d in dropped:
+        if d["k"] == "icindekiler":
+            pages[d["p"]].append(d)
+    entries = [d for ds in pages.values() for d in ds if TOC_LINE.search(d["t"])]
     lost = [d for d in entries if len(title := clean(TOC_LINE.sub("", d["t"]), ignore)) >= 4 and title not in b]
-    return lost if len(lost) > 0.2 * len(entries) else []
+    for ds in pages.values():
+        at = [i for i, d in enumerate(ds) if TOC_LINE.search(d["t"])]
+        # Süren içindekiler sayfasının başındaki bir iki düz satır, önceki sayfada başlayan girdinin devamıdır
+        begin = at[0] if at and at[0] <= 2 and ds[0]["p"] - 1 in pages else 0
+        plain += [d for i, d in enumerate(ds) if at and i >= begin and not at[0] <= i <= at[-1]
+                  and not TOC_HEAD.match(squash(d["t"])) and len(text := clean(d["t"], ignore)) >= 4 and text not in b]
+    return plain + (lost if len(lost) > 0.2 * len(entries) else [])
+
+
+def pages_without_text(pdf, pages):
+    """Başka aracın Markdown'unda rapor yoktur: metni yok denecek kadar az olan, görselle kaplı sayfalar burada bulunur."""
+    out = []
+    with open_pdf(pdf) as doc:
+        for number in (number for number, text in pages if len("".join(text.split())) < 150):
+            page = doc.page(number)
+            own = sum(len(s["text"].strip()) for p in page.pieces for s in p["spans"])
+            if page.images and (own < 10 or max(share for share, _ in page.images) >= 0.6):
+                out.append(number)
+    return out
+
+
+def changed_numbers(moved, reference, by_page, md):
+    """Yeri değişik metnin rakamları iki tarafta aynı mı? Dönen: (yalnız PDF'te olan sayılar, yalnız Markdown'da olanlar).
+
+    Tablo hücreleri iki tarafta başka sırada okunur; harfleri tutan ama rakamı yer değiştirmiş sayı ("25.7" ile
+    "27.5") ancak sayılar bütün olarak sayılınca görülür."""
+    def numbers(text):
+        return collections.Counter(re.findall(r"\d+(?:[.,]\d+)*", text))
+
+    near = {page for m in moved if re.search(r"\d", m["text"]) for page in (m["page"] - 1, m["page"], m["page"] + 1)}
+    if not near:
+        return [], []
+    there, local, here = collections.Counter(), collections.Counter(), numbers(md)
+    for page, text in reference:
+        own = numbers(text)
+        there += own
+        if page in near:
+            local += own
+    there.subtract(sum((numbers(d["t"]) for lines in by_page.values() for d in lines), collections.Counter()))
+    gone, new = list((+(there - here) & local).elements()), list((+(here - there)).elements())
+
+    def digits(texts):
+        return re.sub(r"\D", "", "".join(texts))
+
+    if digits(gone) == digits(new):     # "10" ile "6", "106": yalnız boşluk farkı
+        return [], []
+    if sorted(digits(gone)) != sorted(digits(new)):
+        # Satır sonunda bölünmüş tutarlar da iki tarafta farklı sayılır: rakamları birbirini tutan çiftler bildirilir
+        gone, new = ([x for x in one if any(sorted(digits(x)) == sorted(digits(y)) for y in other)]
+                     for one, other in ((gone, new), (new, gone)))
+    return gone, new
 
 
 def cmd_verify(args):
@@ -1161,7 +1257,8 @@ def cmd_verify(args):
     dropped, by_page = report.get("dropped", []), collections.defaultdict(list)
     for d in dropped + report.get("doubled", []):
         by_page[d["p"]].append(d)
-    b = clean(md_plain(md, report.get("raw_text", False), foreign, report.get("block_kinds", "")), ignore)
+    plain = md_plain(md, report.get("raw_text", False), foreign, report.get("block_kinds", ""))
+    b = clean(plain, ignore)
     orders, engine = reference_pages(args.pdf, first, last)
     r = compare(orders, by_page, b, ignore, report.get("dehyphenate", False))
     if r["a"] == 0:
@@ -1173,7 +1270,7 @@ def cmd_verify(args):
     if dropped:
         print("Bilerek atılan, karşılaştırma dışı: " + ", ".join(
             f"{kinds[k]} {counts[k]} satır / {r['removed'][k]} karakter" for k in kinds if counts[k]))
-        for k in ("kenar", "drop"):
+        for k in ("kenar", "drop", "dondurulmus"):
             if counts[k]:
                 print(f"  {kinds[k]}: {dropped_summary(dropped, (k,), 12)}")
     if r["unfound"]:
@@ -1183,17 +1280,20 @@ def cmd_verify(args):
         return text[:limit] + ("…" if len(text) > limit else "")
 
     miss, extra = [d["miss"] for d in r["diffs"] if d["miss"]], [d["extra"] for d in r["diffs"] if d["extra"]]
-    moved = sum(len(text) for _, text in r["moved"])
+    moved = sum(len(m["text"]) for m in r["moved"])
     print(f"PDF'te olup MD'de olmayan : {len(miss)} yer, {sum(map(len, miss))} karakter")
     print(f"MD'de olup PDF'te olmayan : {len(extra)} yer, {sum(map(len, extra))} karakter")
     print(f"Yalnız yeri farklı        : {len(r['moved'])} parça, {moved} karakter")
     if r["joined"] or r["hyphens"]:
         print(f"Satır sonu tiresi         : {r['joined']} birleştirildi; {r['hyphens']} tireyi pdftotext sildi, MD'de duruyor")
+    def place(d):
+        return f"  s. {d['page']}: …{b[max(0, d['at'] - 30):d['at']]}▶ "
+
     for d in sorted(r["diffs"], key=lambda d: -len(d["miss"] + d["extra"]))[:args.show]:
-        print(f"  s. {d['page']}: …{b[max(0, d['at'] - 30):d['at']]}▶ " + " ".join(
-            f"{label} [{len(d[side])}] {quote(d[side])}" for label, side in (("EKSİK", "miss"), ("FAZLA", "extra")) if d[side]))
-    for page, text in sorted(r["moved"], key=lambda m: -len(m[1]))[:args.show]:
-        print(f"  s. {page}: YERİ FARKLI [{len(text)}] {quote(text)}")
+        print(place(d) + " ".join(
+            f"{label} [{len(text)}] {quote(text)}" for label, text in zip(("EKSİK", "FAZLA"), d["shown"]) if text))
+    for m in sorted(r["moved"], key=lambda m: -len(m["text"]))[:args.show]:
+        print(place(m) + f"YERİ FARKLI [{len(m['text'])}] {quote(m['text'])}")
     hidden = max(0, len(r["diffs"]) - args.show) + max(0, len(r["moved"]) - args.show)
     if hidden:
         print(f"  … {hidden} fark daha var; --show {max(len(r['diffs']), len(r['moved']))} ile hepsi görünür")
@@ -1203,19 +1303,28 @@ def cmd_verify(args):
         warns.append("pdftotext yok: metin, onu çıkaran motorun kendisiyle karşılaştırıldı; motorun atladığı harf görünmez")
     if report.get("truncated"):
         warns.append("PDF'in sonu eksik (yarım inmiş olabilir)")
+    if foreign and (pictures := pages_without_text(args.pdf, orders[0])):
+        warns.append(f"s. {page_list(pictures)} yalnız görsel; PDF'te metinleri yok, Markdown'da olup olmadıkları denetlenmedi")
     if report.get("image_only_pages"):
         warns.append(f"s. {page_list(report['image_only_pages'])} yalnız görsel; metinleri iki tarafta da yok")
     if report.get("ocr_pages"):
         warns.append(f"s. {page_list(report['ocr_pages'])} metni OCR katmanından; denetim aktarımı ölçer, OCR'ın doğru okuduğunu değil")
-    turned = {d["t"] for d in dropped if d["k"] == "dondurulmus"}
-    if len(turned) > 5:
-        warns.append(f"{len(turned)} ayrı döndürülmüş satır aktarılmadı, s. "
-                     f"{page_list({d['p'] for d in dropped if d['k'] == 'dondurulmus'})}: "
+    turned = collections.defaultdict(set)
+    for d in dropped:
+        if d["k"] == "dondurulmus":
+            turned[d["t"]].add(d["p"])
+    turned = {text: on for text, on in turned.items() if len(on) < 3}       # her sayfada yinelenen filigrandır
+    if len(turned) > 5 or sum(map(len, turned)) >= 80:
+        warns.append(f"{len(turned)} ayrı döndürülmüş satır aktarılmadı, s. {page_list(set().union(*turned.values()))}: "
                      + "; ".join(repr(quote(text, 40)) for text in sorted(turned)[:3]))
     lost = lost_toc_lines(dropped, b, ignore)
     if lost:
         warns.append(f"içindekiler sanılıp atılan {len(lost)} satır gövdede geçmiyor (--keep-toc?): "
                      + "; ".join(f"s. {d['p']} {quote(d['t'], 60)!r}" for d in lost[:3]))
+    gone, new = changed_numbers(r["moved"], orders[0], by_page, plain)
+    if gone:
+        warns.append("yeri farklı metinde sayılar tutmuyor, PDF'in o sayfasından denetle; yalnız PDF'te: "
+                     + ", ".join(gone[:8]) + " | yalnız MD'de: " + ", ".join(new[:8]))
     for w in warns:
         print("UYARI: " + w)
     ratio = r["loss"] / r["a"]
