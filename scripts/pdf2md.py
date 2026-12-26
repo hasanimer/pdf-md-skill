@@ -1305,26 +1305,35 @@ def pdftotext(pdf, first, last, mode):
 
 
 def printed_once(pdf, number, text):
-    """Kalın ya da gölgeli görünsün diye aynı yere iki kez basılmış satırı -raw art arda iki kez yazar; ikincisi çıkarılır.
+    """Kalın ya da gölgeli görünsün diye aynı yere iki kez basılmış sözcük dizisini -raw art arda iki kez yazar (eski
+    sürümleri alt alta, yenileri aynı satıra); ikincisi çıkarılır.
 
     PDFium böyle ardışık kopyayı kendisi siler, rapora girmez. Karar sözcük kutularına göredir: page_rows'un eşiğiyle
     aynı yerde değilse (tabloda yinelenen satır) dokunulmaz."""
-    lines = text.split("\n")
-    twins = [i for i in range(1, len(lines)) if lines[i] == lines[i - 1] and len(lines[i].strip()) >= 4]
+    spots = list(re.finditer(r"\S+", text))
+    tokens, seen, twins, end = [m.group() for m in spots], collections.defaultdict(list), [], 0
+    for j, token in enumerate(tokens):
+        for i in reversed(seen[token]):
+            if j - i > 60:
+                break
+            if tokens[i:j] == tokens[j:2 * j - i] and sum(map(len, tokens[i:j])) >= 4:
+                twins.append((i, j))
+        seen[token].append(j)
     if not twins:
         return text
     res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-raw", "-bbox", "-f", str(number), "-l", str(number), pdf, "-"],
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     words = re.findall(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)"[^>]*>(.*?)</word>', res.stdout)
-    counts = [len(ln.split()) for ln in lines]
-    if [html.unescape(w[2]) for w in words] != text.split():
-        return text                     # kutular satırlarla eşlenemedi
-    for i in reversed(twins):
-        at, n = sum(counts[:i]), counts[i]
-        if all(abs(float(p[0]) - float(q[0])) < 1.5 and abs(float(p[1]) - float(q[1])) < 1
-               for p, q in zip(words[at - n:at], words[at:at + n])):
-            del lines[i]
-    return "\n".join(lines)
+    if [html.unescape(w[2]) for w in words] != tokens:
+        return text                     # kutular sözcüklerle eşlenemedi
+    out, at = [], 0
+    for i, j in twins:
+        if j >= end and all(abs(float(p[0]) - float(q[0])) < 1.5 and abs(float(p[1]) - float(q[1])) < 1
+                            for p, q in zip(words[i:j], words[j:2 * j - i])):
+            end = 2 * j - i
+            out.append(text[at:spots[j].start()])
+            at = spots[end - 1].end()
+    return "".join(out) + text[at:]
 
 
 def reference_pages(pdf, first, last):
