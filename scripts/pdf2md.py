@@ -91,7 +91,9 @@ def page_rows(pieces):
             home.setdefault("twice", []).append(words)      # kalın görünsün diye üst üste ikinci kez basılmış
             continue
         home["pieces"].append(p)
-        if p["size"] > home["size"]:
+        # Simgenin ardındaki kalkık boşluk gövde puntosunda olabilir: satırın ölçüsünü görünen metin belirler
+        ink, had = bool(words.strip()), any(s["text"].strip() for q in home["pieces"][:-1] for s in q["spans"])
+        if (ink, p["size"]) > (had, home["size"]):
             home.update(base=p["base"], size=p["size"], y0=p["y0"], y1=p["y1"])
 
     def holds(big, small):
@@ -304,7 +306,7 @@ def own_numbers(lns):
     rows = sorted((ln["page"], [int(n) for n in re.findall(r"\d+", ln["text"])]) for ln in lns)
     for col in range(min((len(v) for _, v in rows), default=0)):
         steps = [(q - p, w[col] - v[col]) for (p, v), (q, w) in zip(rows, rows[1:]) if q > p and w[col] != v[col]]
-        if len(steps) >= max(3, 0.15 * len(rows)) and sum(dv in (dp, 2 * dp) for dp, dv in steps) < 0.6 * len(steps):
+        if len(steps) >= max(min(3, len(rows) - 1), 0.15 * len(rows)) and sum(dv in (dp, 2 * dp) for dp, dv in steps) < 0.6 * len(steps):
             return True
     return False
 
@@ -334,38 +336,63 @@ def page_numbers(pages, body):
                           if kind == "roma" and len(ids) >= 3 and not numbered & {page_of[i] for i in ids}))
 
 
+def loose_number(ln, shifts):
+    """Tek başına duran sayı sayfa numarası olamaz mı? Sayfadan çok büyükse ve ötekilerle birlikte ilerlemiyorsa yıldır
+    ya da dosya numarasıdır ("2021", "2021/1457"). shifts: sayı ile sayfa arasındaki farkların sayımı."""
+    shift = int(re.search(r"\d+", ln["text"]).group()) - ln["page"]
+    return shift >= 1000 and shifts[shift] < 2
+
+
 def find_furniture(pages, body, leading, keep_rx):
     """Yinelenen üstbilgi/altbilgi satırları. Dönen: (atılacak satır kimlikleri, şüpheli kalıp -> satırlar)."""
     npages, on_page = len(pages), {lines[0]["page"]: collections.Counter(squash(ln["text"]) for ln in lines) for lines in pages if lines}
     seen, area = collections.defaultdict(list), text_area(pages) if len(pages) >= 3 else (0, 1)
+    small_top, starts = collections.defaultdict(set), {}
     for lines in pages:
-        for ln in edge_blocks(lines, leading, body[0], area):
+        edge = edge_blocks(lines, leading, body[0], area)
+        for ln in edge:
             if len(ln["text"]) < 200 and not any(rx.search(ln["text"]) for rx in keep_rx):
                 seen[furniture_key(ln["text"]), BAND <= ln["rel_y"] <= 1 - BAND].append(ln)
+                if ln["rel_y"] < BAND and ln["size"] < body[0] - 0.4:
+                    small_top[style_of(ln)].add(ln["page"])
+        first = next((ln for ln in lines if ln["text"]), None)
+        if first and all(first is not ln for ln in edge):
+            starts[first["page"]] = first["base"]       # üstbilgisi olmayan sayfada gövdenin başladığı yer
     drop, suspects = page_numbers(pages, body), collections.defaultdict(list)
     numbered = {ln["page"] for lines in pages for ln in lines if id(ln) in drop}
+    shifts = collections.Counter(int(re.search(r"\d+", ln["text"]).group()) - ln["page"]
+                                 for lns in seen.values() for ln in lns if PAGE_NO.match(ln["text"]))
     if npages < 3:
-        return {id(ln) for lns in seen.values() for ln in lns if PAGE_NO.match(ln["text"])}, suspects
+        return {id(ln) for lns in seen.values() for ln in lns if PAGE_NO.match(ln["text"]) and not loose_number(ln, shifts)}, suspects
     for (key, inner), lns in seen.items():
-        count = len({ln["page"] for ln in lns})
-        if count < max(3, 0.3 * npages):
-            if count >= max(3, 0.15 * npages) and not inner:
+        on = {ln["page"] for ln in lns}
+        count, top = len(on), not inner and lns[0]["rel_y"] < 0.5
+        # Bölümün ya da yazarın adı: her biri az sayfada geçer, ama çoğu sayfanın tepesinde aynı küçük biçimle durur
+        chapter = top and lns[0]["size"] < body[0] - 0.4 and len(small_top[style_of(lns[0])]) >= max(3, 0.3 * npages)
+        if count < (3 if chapter else max(3, 0.3 * npages)):
+            if count >= max(3, 0.15 * npages) and not inner or chapter:
                 suspects[key] += lns
             continue
         # Atılmayıp şüpheli gösterilenler: sayfa başına düşen numaralı başlık ("KARAR 7"), sayfadan sayfaya
         # değişen künye ("E. 2019/7 K. 2020/9") ve olağan kuşağın dışında yinelenen satır ("Başkan Üye Üye").
         varies = len({ln["text"] for ln in lns}) > 1 and not all(PAGE_NO.match(ln["text"]) for ln in lns)
         heading_like = [ln for ln in lns if ln["size"] > body[0] + 0.4 or (ln["allbold"] and not body[1])]
-        if inner and (not follows_page(lns) or varies and sum(ln["page"] in numbered for ln in lns) > len(lns) / 2) \
+        # Üstbilgi gövdenin üstünde durur. Onsuz sayfaların gövdesi de aynı yükseklikte başlıyorsa satır, yeni sayfadan
+        # başlayan bölümün ilk satırıdır ("T.C.", "YARGITAY").
+        bare = [y <= statistics.median(ln["base"] for ln in lns) + 2 for page, y in starts.items() if page not in on] if top else []
+        if len(bare) >= max(2, 0.1 * npages) and sum(bare) > len(bare) / 2 \
+                or inner and (not follows_page(lns) or varies and sum(ln["page"] in numbered for ln in lns) > len(lns) / 2) \
                 or varies and len(heading_like) > len(lns) / 2 and lns[0]["rel_y"] < 0.5 \
-                or varies and (own_numbers(lns) or lns[0]["rel_y"] < 0.5 and all(HEAD_NO.match(ln["text"]) for ln in lns)
+                or varies and (own_numbers(lns) or lns[0]["rel_y"] < 0.5
+                               # "Vaka 3": sayfaların kendi numarası varsa satırdaki sayı sayfanın değildir
+                               and (all(HEAD_NO.match(ln["text"]) for ln in lns) or sum(p in numbered for p in on) > count / 2)
                                # sayfadan sayfaya değişir; numara yeni kanunda baştan başlayabilir
                                and sum(a["text"] != b["text"] for a, b in zip(lns, lns[1:])) >= 0.75 * (len(lns) - 1)
                                # aynı sayfada başlığın kendisi de varsa üstteki satır onu yineleyen üstbilgidir
                                and not all(on_page[ln["page"]][squash(ln["text"])] > 1 for ln in lns)):
             suspects[key] += lns
             continue
-        drop |= {id(ln) for ln in lns}
+        drop |= {id(ln) for ln in lns if not (PAGE_NO.match(ln["text"]) and loose_number(ln, shifts))}
     return drop, suspects
 
 
@@ -412,11 +439,22 @@ def find_toc_lines(pages, npages):
 # ---------------------------------------------------------------- yapı çıkarımı
 
 def body_key_of(lines):
-    chars = collections.Counter()
+    """Gövdenin yazı stili: metnin çoğununki. Dipnotu metninden uzun belgede çoğunluk dipnotundur; gövde, sayfaları
+    onunla biten iri stildir."""
+    chars, ends = collections.Counter(), collections.defaultdict(dict)
     for ln in lines:
         if ln["text"]:
-            chars[(ln["size"], ln["allbold"])] += len(ln["text"])
-    return chars.most_common(1)[0][0] if chars else (11.0, False)
+            chars[style_of(ln)] += len(ln["text"])
+            ends[style_of(ln)][ln["page"]] = max(ln["base"], ends[style_of(ln)].get(ln["page"], 0))
+    if not chars:
+        return 11.0, False
+    body = chars.most_common(1)[0][0]
+    for key, count in chars.most_common():
+        both = ends[key].keys() & ends[body].keys()
+        if key[0] >= body[0] + SMALL and not key[1] and count > 0.2 * chars[body] and len(both) >= max(3, 0.5 * len(ends[body])) \
+                and sum(ends[key][p] < ends[body][p] for p in both) > 0.8 * len(both):
+            return key
+    return body
 
 
 def heading_map(lines, toc, body, overrides):
@@ -435,6 +473,12 @@ def heading_map(lines, toc, body, overrides):
     for ln in lines:
         if ln["text"]:
             by_page[ln["page"]].append(ln)
+    # Başka puntoyla dizilmiş bölümün düz yazısı başlık değildir: satırları uzun öbekler hâlinde akar
+    flow = collections.Counter()
+    for rows in by_page.values():
+        for key, run in itertools.groupby(rows, style_of):
+            flow[key] += n if (n := len(list(run))) >= 5 else 0
+    prose = {key for key in stats if not key[1] and stats[key]["n"] >= 20 and flow[key] > 0.8 * stats[key]["n"]}
     votes = collections.defaultdict(collections.Counter)
     for level, title, page in toc:
         want = norm_title(title)
@@ -451,6 +495,8 @@ def heading_map(lines, toc, body, overrides):
         if key in anchored:
             last, free = anchored[key], 0
             mapping[key] = last
+        elif key in prose:
+            mapping[key] = 0
         else:
             free += 1
             mapping[key] = min(6, last + free)
@@ -744,6 +790,10 @@ def without_edge_blanks(lines, hmap):
 def build_blocks(lines, hmap, body, geo, mode, opts):
     blocks, cur = [], None
     right, width, spacing, small = geo["right"], geo["width"], page_leading(lines, geo), body[0] - SMALL
+    lines = without_edge_blanks(lines, hmap)
+    rows = [ln for ln in lines if ln["text"]]
+    after = {id(a): b for a, b in zip(rows, rows[1:])           # hemen altındaki satır
+             if a["page"] == b["page"] and b["base"] - a["base"] <= 1.5 * max(geo["leading"], a["size"])}
 
     def flush():
         nonlocal cur
@@ -774,6 +824,17 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
         char_w = (ln["x1"] - ln["x0"]) / max(1, len(ln["text"]))
         return prev["x1"] + char_w * (len(ln["text"].split()[0]) + 1) < right - 0.02 * width
 
+    def hangs(prev, ln):
+        """Asılı girinti: maddenin ya da kaynağın ilk satırı dolu, ötekiler içeriden başlar.
+
+        Paragraf başı girintisinde ise girintili dolu satırın ardından sola dönülür. Ortalı satırlar ve tablo satırları değildir."""
+        nxt, shift = after.get(id(ln)), ln["x0"] - prev["x0"]
+        return cur["top"] is prev and prev["page"] == ln["page"] and 6 < shift <= 60 and not fits(prev, ln) \
+            and abs(shift + ln["x1"] - prev["x1"]) > 4 and all(re.search(r"[^\W\d_]{2}", row["text"]) for row in (prev, ln)) \
+            and not LIST_NO.match(ln["text"]) \
+            and (LIST_NO.match(prev["text"]) or not SENT_END.search(prev["text"]) or re.search(r"\d\.$", prev["text"])) \
+            and (nxt is None or (abs(nxt["x0"] - ln["x0"]) < 2 if ln["x1"] >= right - 0.03 * width else nxt["x0"] < prev["x0"] + 4))
+
     def continues(prev, ln):
         """Önceki gövde satırı bu satırda sürüyor mu?"""
         if prev["soft"]:
@@ -789,19 +850,31 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
             # Boşlukla bitmeyen dolu satır yalnız tire/eğik çizgiden bölünmüşse sürer;
             # aksi hâlde sağ kenara denk gelmiş bir paragraf sonudur.
             return prev["ends_space"] or (full and prev["text"][-1] in "-–/")
+        if hangs(prev, ln):
+            cur["hang"] = True
+            return True
+        if cur.get("hang") and prev["page"] == ln["page"] and ln["x0"] < prev["x0"] - 6:
+            return False                     # asılı girintiden sola dönüş: sonraki madde
         indent = ln["x0"] > prev["x0"] + 6
         if mode == "margin":
             return full and not indent
+        # Kısa satır cümleyi ya da bendi ("a) Bakan: Adalet Bakanını,") bitirmişse paragraf da bitmiştir
         short = prev["x1"] < right - 0.2 * width
-        return not indent and not (short and SENT_END.search(prev["text"]))
+        item = LIST_NO.match(ln["text"]) or short and LIST_NO.match(prev["text"]) and prev["text"].endswith(",")
+        return not indent and not (short and SENT_END.search(prev["text"]) or item and fits(prev, ln))
 
     def starts(prev, ln):
-        """Cümlesi bitmiş satırın ardından gelen, kendisi dolu olmayan satır, paragrafın devamı değildir."""
+        """Cümlesi bitmiş satırın ardından gelen, kendisi dolu olmayan satır, paragrafın devamı değildir. Sarılmış
+        başlıkta son satıra bakılır; o noktayla biterse kalın bir cümledir."""
+        end = ln
+        while (nxt := after.get(id(end))) and style_of(nxt) == style_of(ln) and not fits(end, nxt):
+            end = nxt
         return SENT_END.search(re.sub(r"\d+$", "", prev["text"])) and not prev["allbold"] \
-            and not ln["text"][0].islower() and ln["text"][0] not in "(_" and ln["x1"] < right - 0.1 * width
+            and not ln["text"][0].islower() and ln["text"][0] not in "(_" and end["x1"] < right - 0.1 * width \
+            and (end is ln or not SENT_END.search(end["text"]))
 
     prev = None
-    for ln in without_edge_blanks(lines, hmap):
+    for ln in lines:
         if not ln["text"]:
             flush()
             prev = None
@@ -847,14 +920,14 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
         if new:
             flush()
             cur = {"level": level, "li": ln["bullet"] and not level, "spans": [], "page": ln["page"], "last": ln["page"],
-                   "omission": omission, "x0": ln["x0"], "mark": mark, "note": int(note.group(1)) if note else 0}
+                   "omission": omission, "x0": ln["x0"], "top": ln, "mark": mark, "note": int(note.group(1)) if note else 0}
         else:
             last = cur["spans"][-1]["text"]
             if prev["soft"]:
                 pass                          # yumuşak tire: sözcük boşluksuz birleşir
             elif level == 0 and "-" in last[-2:] and re.search(r"\w-$", last):
-                # sözcük içi tireden bölünmüş satır boşluksuz birleşir ("B-" + "Blok")
-                if opts["dehyphenate"] and ln["text"][:1].islower():
+                # sözcük içi tireden bölünmüş satır boşluksuz birleşir ("B-" + "Blok"); rakamdan sonraki tire heceleme değildir
+                if opts["dehyphenate"] and last[-2].isalpha() and ln["text"][:1].islower():
                     cur["spans"][-1]["text"] = last[:-1]
             elif not last.endswith((" ", " ")):
                 cur["spans"].append({**cur["spans"][-1], "text": " ", "sup": False})
@@ -970,6 +1043,11 @@ def clear_previous(outdir, base, source, names):
 def write_files(outdir, files, ready):
     """Dosyaları önce geçici bir klasöre yazar, sonra yerlerine taşır; ready()'nin verdiği eskiler en son silinir. Yarım
     kalan yazma (dolu disk gibi) önceki çıktıyı bozmaz; taşıma yarıda kalırsa (kilitli dosya) hiçbir eski dosya silinmez."""
+    def move(new, target):
+        if os.path.isfile(target):
+            shutil.copymode(target, new)
+        os.replace(new, target)
+
     os.makedirs(outdir, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".yeni-", dir=outdir) as tmp:
         for name, text in files.items():
@@ -981,11 +1059,14 @@ def write_files(outdir, files, ready):
             new, target = os.path.join(tmp, name), os.path.join(outdir, name)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             if os.path.islink(target):          # bağlantı korunur, gösterdiği dosya yenilenir
-                shutil.copyfile(new, target)
+                target = os.path.realpath(target)
+                if os.path.exists(target) and not os.path.isfile(target):       # /dev/null gibi: yerine dosya konmaz
+                    shutil.copyfile(new, target)
+                    continue
+                with tempfile.TemporaryDirectory(prefix=".yeni-", dir=os.path.dirname(target)) as side:
+                    move(shutil.copyfile(new, os.path.join(side, "yeni")), target)      # başka diskte olabilir: önce yanına
                 continue
-            if os.path.isfile(target):
-                shutil.copymode(target, new)
-            os.replace(new, target)
+            move(new, target)
         for path in stale:
             os.remove(path)
 
@@ -1304,36 +1385,40 @@ def pdftotext(pdf, first, last, mode):
     return res.stdout.split("\f")[:-1], skipped
 
 
-def printed_once(pdf, number, text):
-    """Kalın ya da gölgeli görünsün diye aynı yere iki kez basılmış sözcük dizisini -raw art arda iki kez yazar (eski
-    sürümleri alt alta, yenileri aynı satıra); ikincisi çıkarılır.
+def printed_once(pdf, number, text, flow):
+    """Kalın ya da gölgeli görünsün diye aynı yere iki kez basılmış metni -raw iki kez yazar; ikincisi çıkarılır.
 
-    PDFium böyle ardışık kopyayı kendisi siler, rapora girmez. Karar sözcük kutularına göredir: page_rows'un eşiğiyle
-    aynı yerde değilse (tabloda yinelenen satır) dokunulmaz."""
-    spots = list(re.finditer(r"\S+", text))
-    tokens, seen, twins, end = [m.group() for m in spots], collections.defaultdict(list), [], 0
-    for j, token in enumerate(tokens):
-        for i in reversed(seen[token]):
-            if j - i > 60:
-                break
-            if tokens[i:j] == tokens[j:2 * j - i] and sum(map(len, tokens[i:j])) >= 4:
-                twins.append((i, j))
-        seen[token].append(j)
-    if not twins:
+    Okuma sırası kipi (flow) yakın kopyayı kendisi siler: ham metin ondan uzunsa ya da art arda aynı sözcük dizisi varsa
+    (eski sürümler alt alta, yenileri aynı satıra yazar) bakılır. PDFium kopyayı siler, rapora girmez. Karar sözcük
+    kutularına göredir: page_rows'un eşiğiyle aynı yerde değilse (tabloda yinelenen satır) dokunulmaz."""
+    raw, once = (len("".join(t.split()).replace("-", "")) for t in (text, flow))
+    tokens, seen = text.split(), collections.defaultdict(list)
+
+    def repeats(j):
+        spots = seen[tokens[j]]
+        near = [i for i in itertools.takewhile(lambda i: j - i <= 60, reversed(spots)) if tokens[i:j] == tokens[j:2 * j - i]]
+        spots.append(j)
+        return any(sum(map(len, tokens[i:j])) >= 4 for i in near)
+
+    if raw - once < 4 and not any(map(repeats, range(len(tokens)))):
         return text
     res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-raw", "-bbox", "-f", str(number), "-l", str(number), pdf, "-"],
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
-    words = re.findall(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)"[^>]*>(.*?)</word>', res.stdout)
-    if [html.unescape(w[2]) for w in words] != tokens:
+    words = [(html.unescape(word), float(x), float(y)) for x, y, word in
+             re.findall(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)"[^>]*>(.*?)</word>', res.stdout)]
+    if [w[0] for w in words] != tokens:
         return text                     # kutular sözcüklerle eşlenemedi
-    out, at = [], 0
-    for i, j in twins:
-        if j >= end and all(abs(float(p[0]) - float(q[0])) < 1.5 and abs(float(p[1]) - float(q[1])) < 1
-                            for p, q in zip(words[i:j], words[j:2 * j - i])):
-            end = 2 * j - i
-            out.append(text[at:spots[j].start()])
-            at = spots[end - 1].end()
-    return "".join(out) + text[at:]
+    places, out, at = collections.defaultdict(list), [], 0
+    for ln in text.split("\n"):
+        kept, n = [], len(ln.split())
+        for word, x, y in words[at:at + n]:
+            if not any(abs(x - p) < 1.5 and abs(y - q) < 1 for p, q in places[word]):
+                kept.append(word)
+            places[word].append((x, y))
+        at += n
+        if kept or not n:
+            out.append(ln if len(kept) == n else " ".join(kept))
+    return "\n".join(out)
 
 
 def reference_pages(pdf, first, last):
@@ -1361,7 +1446,7 @@ def reference_pages(pdf, first, last):
                 texts = texts[first - 1:last]
             orders.append(list(zip(numbers, texts + [""] * len(numbers))))
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-            orders[0] = list(zip(numbers, pool.map(lambda page: printed_once(source, *page), orders[0])))
+            orders[0] = list(zip(numbers, pool.map(lambda raw, flow: printed_once(source, *raw, flow[1]), *orders)))
     return orders, "pdftotext"
 
 

@@ -117,6 +117,7 @@ class Document:
         self._pdf.init_forms()
         self._form, self._values = self._pdf.formenv, {}
         self._fonts, self._styles, self._redraw, self._path, self._sheet = {}, {}, None, path, None
+        self._drawn, self._scratch = {}, None      # _drawn: sayfa -> görünümü kayıtlı notu var mı
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 2048))
             self.truncated = b"%%EOF" not in f.read()       # PDFium yarım inmiş dosyayı da sessizce onarır
@@ -134,6 +135,8 @@ class Document:
     def close(self):
         with _LOCK:
             self._drop_sheet()
+            if self._scratch is not None:
+                self._scratch.close()
             self._pdf.close()
 
     def _drop_sheet(self):
@@ -214,40 +217,55 @@ class Document:
         """Sayfayı açar. Form alanları ve notlar (damga, serbest metin) sayfada görünür ama sayfa içeriğinde değildir;
         varsa sayfanın bellekteki kopyasında içeriğe katılırlar."""
         self._drop_sheet()
-        page, drawn, first = self._open(number), False, number not in self._values
-        bare = self._undrawn(page) if self._form and first else ()
-        if bare:                        # PDFium bunları ancak sayfa bir kez form ortamıyla açılınca tanır
-            page.close()
-            self._pdf[number - 1].close()
-            page = self._open(number)
-            for i in bare:              # türü artık bellidir; çizilende "İ", "ğ", "ı" yoktur, değeri _value yazar
-                note = c.FPDFPage_GetAnnot(page.raw, i)
-                if c.FPDFAnnot_GetFormFieldType(self._form, note) in TEXT_FIELDS:
-                    c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
-                c.FPDFPage_CloseAnnot(note)
+        page, drawn, first, gone = self._open(number), False, number not in self._values, []
+        form, fields = self._form, page
+        if first and form and self._unlisted(page):
+            if self._scratch is None:
+                self._scratch = pdfium.PdfDocument(self._path)
+                self._scratch.init_forms()
+            form, fields = self._scratch.formenv, self._scratch[number - 1]
         values, turn = self._values.setdefault(number, []), page.get_rotation() // 90 % 4
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
+            if not note:
+                gone.append(i)
+                continue
             flags = c.FPDFAnnot_GetFlags(note)
+            if flags & c.FPDF_ANNOT_FLAG_INVISIBLE and c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_UNKNOWN:
+                flags ^= c.FPDF_ANNOT_FLAG_INVISIBLE    # yalnız tanınmayan türleri gizler, ama Flatten ötekileri de atlar
+                c.FPDFAnnot_SetFlags(note, flags)
             if flags & c.FPDF_ANNOT_FLAG_NOVIEW:        # Flatten yalnız "gizli" işaretine bakar, "ekranda gösterme"yi katardı
                 c.FPDFAnnot_SetFlags(note, flags | c.FPDF_ANNOT_FLAG_HIDDEN)
             if first:
-                values += self._value(note, i, turn)
+                field = c.FPDFPage_GetAnnot(fields.raw, i)
+                values += self._value(note, i, turn, form, field)
+                c.FPDFPage_CloseAnnot(field)
             # görünümü olan her not ekranda çizilir, türü ne olursa olsun; açılır pencereyi Flatten kendisi atlar
             drawn |= c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) > 2
             c.FPDFPage_CloseAnnot(note)
-        if drawn:
+        if fields is not page:
+            fields.close()
+        if self._drawn.setdefault(number, drawn):       # is_blank sayfayı çizdirince PDFium eksik görünümleri de yazar
             # Flatten sayfanın sözlüğünü değiştirir: ağaçtan miras alınan yazı tiplerini ve kutuyu örter, sayfaların
             # ortak kullandığı içeriğe yazar. Kopyada miras alınanlar sayfanın kendisindedir, ortak olan da ayrılır.
-            box = page.get_bbox()
+            for i in reversed(gone):    # silinmiş nota başvuru kalırsa PDFium kopyaya notların hiçbirini almaz
+                c.FPDFPage_RemoveAnnot(page.raw, i)
+            box, body = page.get_bbox(), c.FPDFPage_CountObjects(page.raw)
             self._sheet = _single(self._pdf, number - 1)
             page.close()
             page = self._sheet[0]
+            missing = body and not c.FPDFPage_CountObjects(page.raw)
             page.set_mediabox(*box)
             page.set_cropbox(*box)
             c.FPDFPage_Flatten(page.raw, c.FLAT_NORMALDISPLAY)
             page.close()
             page = self._sheet[0]
+            if missing:                 # içerik dizisinde de silinmiş nesne var: gövde sayfadan, notların metni kopyadan
+                if first:
+                    leaves = _leaves(page.raw, c.FPDFPage_CountObjects, _page_object)
+                    values += zip(*self._chars(page, [o for o, kind, _ in leaves if kind == c.FPDF_PAGEOBJ_TEXT]))
+                page.close()
+                page = self._open(number)
         return page
 
     def _stale(self):
@@ -258,34 +276,27 @@ class Document:
             self._redraw = b"/NeedAppearances true" in copy.getvalue()
         return self._redraw
 
-    def _undrawn(self, page):
-        """AcroForm/Fields'te yazılı olmayan, görünümsüz bir alan varsa: sayfadaki bütün görünümsüz alanların sırası."""
-        found, bare = False, []
+    def _unlisted(self, page):
+        """AcroForm/Fields'te yazılı olmayan, görünümü eksik ya da eskimiş bir alan var mı? PDFium onun türünü ancak sayfa
+        form ortamıyla açılınca öğrenir, ama o sırada notları ve düğmeleri de çizip "İ", "ğ", "ı" harflerini düşürür;
+        bu yüzden sayfa, belgenin ikinci bir kopyasında (_scratch) açılır."""
+        found = False
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
-            if c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_WIDGET \
-                    and c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) <= 2:
-                bare.append(i)
-                found |= c.FPDFAnnot_GetFormFieldType(self._form, note) == -1
+            found = found or c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_WIDGET \
+                and c.FPDFAnnot_GetFormFieldType(self._form, note) == -1 \
+                and (c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) <= 2 or self._stale())
             c.FPDFPage_CloseAnnot(note)
-        return bare if found else []
+        return found
 
-    def _value(self, note, i, turn):
-        """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri: [(kod, yer, stil, nesne)], bkz. _read."""
-        form, unseen = self._form, c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW
-        free = c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_FREETEXT        # görünümsüzse metni Contents'tedir
-        if c.FPDFAnnot_GetFlags(note) & unseen or not free and (not form or c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET):
+    def _value(self, note, i, turn, form, field):
+        """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri: [(kod, yer, stil, nesne)], bkz. _read.
+        form, field: alanın türünü bilen form ortamı ve notun oradaki eşi."""
+        unseen, free = c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW, c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_FREETEXT
+        kind = c.FPDFAnnot_GetFormFieldType(form, field) if form and not free else -1
+        if c.FPDFAnnot_GetFlags(note) & unseen or not free and (
+                kind not in TEXT_FIELDS or c.FPDFAnnot_GetFormFieldFlags(form, field) & 1 << 13):       # parola alanı
             return []
-        # Fields'te yazılı olmayan alanın türünü PDFium bilmez (-1). Değeri dizgeyse metin ya da seçim alanıdır; sayfa form
-        # ortamıyla açılsa türü öğrenilirdi, ama PDFium o zaman düğme yazılarını da yeniden çizip "ı", "ş", "ğ"yi silerdi.
-        lost = not free and c.FPDFAnnot_GetFormFieldType(form, note) == -1 and self._stale() \
-            and c.FPDFAnnot_GetValueType(note, b"V") == c.FPDF_OBJECT_STRING
-        if not free and not lost and c.FPDFAnnot_GetFormFieldType(form, note) not in TEXT_FIELDS:
-            return []
-        bits = ctypes.c_float()
-        if not free and (c.FPDFAnnot_GetNumberValue(note, b"Ff", bits) and int(bits.value) if lost
-                         else c.FPDFAnnot_GetFormFieldFlags(form, note)) & 1 << 13:
-            return []                   # parola alanı
         drawn = re.search(r"T[jJ]\b|[)>]\s*['\"]|/\S+\s+Do\b", _string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL))
         if drawn and (free or not self._stale()) or free and c.FPDFAnnot_HasKey(note, b"AP"):
             return []
@@ -298,12 +309,12 @@ class Document:
         points = re.search(r"(\d*\.?\d+|\d+\.)\s+Tf\b", _string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
         points = float(points[1]) if points else 0
         # V seçeneğin kodudur ("34"); görünen, adıdır. Liste kutusunda seçili olanla birlikte kutuya sığanlar görünür.
-        listed = not free and c.FPDFAnnot_GetFormFieldType(form, note) == c.FPDF_FORMFIELD_LISTBOX
-        options = [k for k in range(0 if free or lost else c.FPDFAnnot_GetOptionCount(form, note))
-                   if c.FPDFAnnot_IsOptionSelected(form, note, k) or listed and (k + 1) * (points or 10) <= high]
-        rows = [_string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, k, *to)) for k in options] \
-            or (_string(c.FPDFAnnot_GetStringValue, note, b"Contents" if free else b"V") if free or lost
-                else _string(c.FPDFAnnot_GetFormFieldValue, form, note)).splitlines()
+        options = [k for k in range(0 if free else c.FPDFAnnot_GetOptionCount(form, field))
+                   if c.FPDFAnnot_IsOptionSelected(form, field, k)
+                   or kind == c.FPDF_FORMFIELD_LISTBOX and (k + 1) * (points or 10) <= high]
+        rows = [_string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, field, k, *to)) for k in options] \
+            or (_string(c.FPDFAnnot_GetStringValue, note, b"Contents") if free       # görünümsüz serbest notun metni
+                else _string(c.FPDFAnnot_GetFormFieldValue, form, field)).splitlines()
         rows = [row for row in rows if row.strip()]
         if drawn:                       # eskimiş görünüm; alan boşaltılmışsa da eski değer sayfaya girmez
             c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
@@ -350,7 +361,10 @@ class Document:
                 box, sheet = page.get_bbox(), [ctypes.c_float() for _ in range(4)]
                 known = c.FPDFPage_GetMediaBox(page.raw, *sheet)
                 if not known:           # kutu sayfa ağacındadır; PDFium onu sayfanın kopyasına yazar
-                    single = _single(copy, index)
+                    try:
+                        single = _single(copy, index)
+                    except pdfium.PdfiumError:
+                        continue        # açılıyor ama kopyalanamıyor: bozuk sayfa
                     leaf = single[0]
                     # PDFium kutuyu ağaçta bulamazsa Letter sayar. Sayfaya dokunulmaz: başvuru metni bu yanlışı
                     # paylaşırsa Letter'ın dışında kalan satırların kaybı görünmez.
@@ -482,22 +496,31 @@ class Document:
             return split
 
         found = [final.get(_address(o)) for o in objects]
-        told = None
-        for o, at in zip(objects, found):
+        # etiketler baştan okunur: birinden sökülen, onu paylaşan öbür nesnelerden de gider
+        told, tags = None, [_labels(o) if at is None else {} for o, at in zip(objects, found)]
+        for o, at, labels in zip(objects, found, tags):
             if at is not None:
                 place = at
                 continue
-            labels = _labels(o)
             if labels:
                 if told is None:
                     told = set().union(*(_labels(k) for k, at in zip(objects, found) if at is not None))
-                if labels & told:
+                if labels.keys() & told:
                     continue            # etiketin metni ilk nesnesiyle okundu
-                told |= labels
+                told.update(labels)
             c.FPDFTextObj_SetTextRenderMode(o, c.FPDF_TEXTRENDERMODE_STROKE)
             c.FPDFPageObj_SetStrokeWidth(o, 1.0)
             c.FPDFPageObj_Transform(o, 1, 0, 0, 1, 0, 0)
-            new = [ch for ch in zip(*self._alone(page, o)) if ch[0] and not _twin(ch, columns(ch[0]))]
+            chars = list(zip(*self._alone(page, o)))
+            # PDFium etiketteki U+FFFF üstü harfi (matematik harfi, emoji) atlar. Etikette başka harf yoksa harfin yeri ve
+            # stili, etiket sökülüp alttaki harflerden okunur.
+            skipped = _astral([*labels.values()][-1]) if labels and not chars else []
+            if skipped:
+                for mark in labels.values():
+                    c.FPDFPageObj_RemoveMark(o, mark)
+                under = list(zip(*self._alone(page, o)))
+                chars = [(ord(ch), *under[min(k, len(under) - 1)][1:]) for k, ch in enumerate(skipped) if under]
+            new = [ch for ch in chars if ch[0] and not _twin(ch, columns(ch[0]))]
             for ch in new:              # nesnenin kendi harfleri birbirinin eşi sayılmaz
                 out.append((ch, place))
                 columns(ch[0])[ch[1][0] // 8].append(ch[1])
@@ -580,11 +603,19 @@ def _leaves(container, count, get, form=pdfium.PdfMatrix()):
 
 
 def _labels(obj):
-    """Nesnenin ActualText etiketleri: metnin asıl yazımı. Aynı etiketi birkaç nesne paylaşabilir."""
+    """Nesnenin ActualText etiketleri (metnin asıl yazımı): adresi -> etiket. Aynı etiketi birkaç nesne paylaşabilir."""
     marks = [c.FPDFPageObj_GetMark(obj, i) for i in range(_count_marks(obj))]
     size = ctypes.c_ulong()         # boş etiketi PDFium saymaz, harfleri nesne nesne okur
-    return {_address(m) for m in marks if c.FPDFPageObjMark_GetParamValueType(m, b"ActualText") == c.FPDF_OBJECT_STRING
+    return {_address(m): m for m in marks if c.FPDFPageObjMark_GetParamValueType(m, b"ActualText") == c.FPDF_OBJECT_STRING
             and c.FPDFPageObjMark_GetParamStringValue(m, b"ActualText", None, 0, size) and size.value > 2}
+
+
+def _astral(mark):
+    """Etiketteki U+FFFF üstü harfler. Ham baytlardan okunur: PDFium'un metin işlevi UTF-16'yı UTF-8 sanıp bozar."""
+    buf, size = ctypes.create_string_buffer(4096), ctypes.c_ulong()
+    c.FPDFPageObjMark_GetParamBlobValue(mark, b"ActualText", ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)), 4096, size)
+    raw = buf.raw[:min(size.value, 4096)]
+    return [ch for ch in raw.decode("utf-16", "ignore") if ch > "\uffff"] if raw[:2] == b"\xfe\xff" else []
 
 
 def _image(obj, view, form):

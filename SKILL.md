@@ -55,7 +55,7 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
 | `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (sayfanın başladığı yere, paragrafın içinde de olsa `<!-- s. N -->` ekler) |
-| `--dehyphenate` | Belge satır sonunda heceden bölüyorsa (`dava-` / `lının`). Varsayılan tireyi korur, çünkü `tehir-i` gibi gerçek tireler de satır sonuna düşer |
+| `--dehyphenate` | Belge satır sonunda heceden bölüyorsa (`dava-` / `lının`). Varsayılan tireyi korur, çünkü `tehir-i` gibi gerçek tireler de satır sonuna düşer. Rakamdan sonraki tire (`142/2-h`, `1.250,00-`) bu seçenekle de kalır |
 | `--para-mode space\|margin\|gap` | Paragraflar yanlış birleşiyor ya da bölünüyorsa (5. adım) |
 | `--raw-text` | Çıktı yalnız makineye gidecekse: kaçış işareti ve `**kalın**` üretmez |
 | `--title "…"` | `probe`da `Başlık: -` ise |

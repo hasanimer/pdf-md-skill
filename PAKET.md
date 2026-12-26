@@ -2,6 +2,8 @@
 
 PDF'ten konumlu ve stilli metin çıkaran, ücretsiz ve serbest lisanslı (MIT) motor. Dosyayı Google'ın PDFium'u çözer; `pdfmotor` harfleri satır parçalarına toplar, puntoyu, kalını ve italiği belirler, PDFium'un sessizce atladığı harfleri geri getirir. Türkçe hukuk metinleriyle geliştirildi ve sınandı.
 
+**Bu paket yalnız metin çıkarma motorudur.** Markdown üretmez, çıktıyı doğrulamaz, komut satırı aracı içermez. PDF'i Markdown'a çeviren ve sonucu ikinci bir motorla doğrulayan araç [pdf-md deposundadır](https://github.com/hasanimer/pdf-md-skill); bu motoru içinde taşır, paketin kurulmasını gerektirmez.
+
 *[English below](#english)*
 
 ```bash
@@ -58,8 +60,9 @@ Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` ta
 ## Sınırlar
 
 - OCR yapmaz: metin katmanı olmayan taramadan metin çıkmaz.
-- Okuma sırası, sütun, paragraf ve tablo hücresi çıkarmaz; bunları konumlardan siz kurarsınız. Markdown'a çeviren ve çıktıyı doğrulayan araç [aynı depodadır](https://github.com/hasanimer/pdf-md-skill).
+- Okuma sırası, sütun, paragraf ve tablo hücresi çıkarmaz; bunları konumlardan siz kurarsınız.
 - Parolalı belgeyi açmaz.
+- ActualText etiketinde (metnin PDF'e yazılmış asıl yazımı) başka harflerle birlikte duran U+FFFF üstü harfi (`𝑥`, emoji) atlar.
 - PDFium aynı anda tek iş parçacığında çalışır. Motor iş parçacıklarını sıraya sokar; hızlanmak için işi süreçlere bölün. Aynı süreçte `pypdfium2`'yi doğrudan da kullanıyorsanız bu sıra onu kapsamaz.
 - Sürüm 1.0'a kadar arayüz değişebilir.
 
@@ -67,11 +70,13 @@ Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` ta
 
 Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFium parses the file; `pdfmotor` groups characters into line pieces with font size, bold and italic, and restores characters PDFium silently drops, such as Turkish `İ`, `ş` and `ğ` in fonts that are not embedded. It also reads filled form fields and on-page notes, tells line-end hyphens from soft hyphens, and reports invisible OCR layers, rotated text, images and ruled tables.
 
+**This package contains the text extraction engine only.** It does not produce Markdown, does not verify anything and has no command-line tool. The PDF → Markdown converter that verifies its output against a second engine lives in the [pdf-md repository](https://github.com/hasanimer/pdf-md-skill), which bundles this engine.
+
 - `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
 - Pass `grids=True` to either method to count ruled tables in `page.grids`; otherwise it is 0.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
-- No OCR, no reading order, columns, paragraphs or table cells, no password-protected files.
+- No OCR, no reading order, columns, paragraphs or table cells, no password-protected files. Characters above U+FFFF are skipped when an ActualText tag mixes them with other text.
 - PDFium is not thread-safe. Calls through `pdfmotor` are serialised; use processes for speed.
 
 Docstrings and error messages are in Turkish. The interface may change before 1.0.
