@@ -9,7 +9,7 @@ PDFium'un atladığı ya da değiştirdiği harfleri geri getirmek bu modülün 
 
 Koordinatlar punto cinsindendir; başlangıç noktası, sayfanın göründüğü yöndeki sol üst köşesidir.
 """
-import atexit, collections, ctypes, functools, io, math, os, re, threading
+import atexit, collections, ctypes, functools, io, itertools, math, operator, os, re, struct, threading
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
@@ -44,19 +44,40 @@ class Page:
     __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids", "broken")
 
 
-def _fast(name, *args):
-    """Harf başına çağrılan işlevler: pypdfium2'nin tür sarmalayıcısı yerine çıplak işaretçi."""
-    ret = ctypes.c_void_p if name == "FPDFText_GetTextObject" else ctypes.c_uint
-    return ctypes.CFUNCTYPE(ret, ctypes.c_void_p, ctypes.c_int, *args)(ctypes.cast(getattr(c, name), ctypes.c_void_p).value)
+def _bare(name, ret=None, *args):
+    """Harf ve nesne başına çağrılan işlev: pypdfium2'nin tür denetimi yapılmaz, GIL bırakılıp geri alınmaz.
+
+    args verilmezse sayılar C int olarak gider; adres tamsayı değil, ctypes nesnesi olmalıdır."""
+    return ctypes.PYFUNCTYPE(ret, *args)(ctypes.cast(getattr(c, name), ctypes.c_void_p).value)
 
 
-_unicode, _object = _fast("FPDFText_GetUnicode"), _fast("FPDFText_GetTextObject")
-_origin = _fast("FPDFText_GetCharOrigin", ctypes.c_void_p, ctypes.c_void_p)
-_box = _fast("FPDFText_GetLooseCharBox", ctypes.c_void_p)
+_count = _bare("FPDFText_CountChars", ctypes.c_int)
+_unicode = _bare("FPDFText_GetUnicode", ctypes.c_uint)
+_bulk = _bare("FPDFText_GetText", ctypes.c_int)
+_owner = _bare("FPDFText_GetTextObject", ctypes.c_void_p)
+_origin = _bare("FPDFText_GetCharOrigin")
+_box = _bare("FPDFText_GetLooseCharBox")
+_matrix = _bare("FPDFText_GetMatrix")
+_points = _bare("FPDFText_GetFontSize", ctypes.c_double)
+_font_of = _bare("FPDFTextObj_GetFont", ctypes.c_void_p, ctypes.c_void_p)
+_mode = _bare("FPDFTextObj_GetTextRenderMode", ctypes.c_int)
+_page_object = _bare("FPDFPage_GetObject", c.FPDF_PAGEOBJECT)
+_form_object = _bare("FPDFFormObj_GetObject", c.FPDF_PAGEOBJECT, ctypes.c_void_p, ctypes.c_ulong)
+_kind = _bare("FPDFPageObj_GetType", ctypes.c_int)
+_activate = _bare("FPDFPageObj_SetIsActive")
+_count_marks = _bare("FPDFPageObj_CountMarks", ctypes.c_int)
+_segment = _bare("FPDFPath_GetPathSegment", c.FPDF_PATHSEGMENT)
+_segment_kind = _bare("FPDFPathSegment_GetType", ctypes.c_int)
+_segment_point = _bare("FPDFPathSegment_GetPoint")
+_segment_closes = _bare("FPDFPathSegment_GetClose", ctypes.c_int)
+
+# Harf başına yeniden ayrılmayan bellek; _LOCK altında kullanılır. Bir harfin yeri: x, y, kutunun solu, üstü, sağı, altı.
+_MEMORY, _place = ctypes.create_string_buffer(32), struct.Struct("2d4f").unpack_from
+_X, _Y, _BOX = (ctypes.byref(_MEMORY, at) for at in (0, 8, 16))
 
 
 def _address(ptr):
-    return ctypes.cast(ptr, ctypes.c_void_p).value
+    return ctypes.addressof(ptr.contents)
 
 
 _LOCK = threading.RLock()       # PDFium aynı anda tek iş parçacığında çalışabilir; ayrı süreçler birbirini beklemez
@@ -95,7 +116,7 @@ class Document:
         # belgede alanın hazır görünümünü yeniden çizer ve yazı tipinde bulamadığı "İ", "ğ", "ı" harflerini siler.
         self._pdf.init_forms()
         self._form, self._values = self._pdf.formenv, {}
-        self._fonts, self._redraw, self._path = {}, None, path
+        self._fonts, self._styles, self._redraw, self._path, self._sheet = {}, {}, None, path, None
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 2048))
             self.truncated = b"%%EOF" not in f.read()       # PDFium yarım inmiş dosyayı da sessizce onarır
@@ -112,7 +133,15 @@ class Document:
 
     def close(self):
         with _LOCK:
+            self._drop_sheet()
             self._pdf.close()
+
+    def _drop_sheet(self):
+        """Son okunan sayfanın kopyasını kapatır. Yazı tipleri de onunla gider; adresleri yenilerine verilebilir."""
+        if self._sheet is not None:
+            self._sheet.close()
+            self._sheet = None
+            self._fonts.clear()
 
     def __del__(self):
         if hasattr(self, "_pdf"):       # kapatılmadan bırakılan belge de sırasını bekler
@@ -153,14 +182,16 @@ class Document:
         try:
             view = _View(page)
             out.width, out.height = view.width, view.height
-            leaves = list(_leaves(page.raw, c.FPDFPage_CountObjects, c.FPDFPage_GetObject))
+            leaves = list(_leaves(page.raw, c.FPDFPage_CountObjects, _page_object))
             out.images = [_image(o, view, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_IMAGE]
             if grids:
                 out.grids = _count_grids(view, [(o, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_PATH])
             texts = [o for o, kind, _ in leaves if kind == c.FPDF_PAGEOBJ_TEXT]
-            unseen = {_address(o) for o in texts if c.FPDFTextObj_GetTextRenderMode(o) == c.FPDF_TEXTRENDERMODE_INVISIBLE}
-            chars = self._chars(page, texts) + self._values[number]
-            out.hidden = sum(ch[5] in unseen for ch in chars) / max(1, len(chars))
+            unseen = {_address(o) for o in texts if _mode(o) == c.FPDF_TEXTRENDERMODE_INVISIBLE}
+            chars = self._chars(page, texts)
+            for column, extra in zip(chars, zip(*self._values[number])):
+                column += extra
+            out.hidden = sum(ptr in unseen for ptr in chars[3]) / max(1, len(chars[3])) if unseen else 0.0
             out.pieces, out.rotated = _assemble(chars, view)
             cuts = _cuts(out.pieces)
             if cuts:
@@ -180,12 +211,11 @@ class Document:
             self._pdf.formenv = self._form
 
     def _load(self, number):
-        """Sayfayı açar. Form alanı, serbest metin notu ve damga sayfada görünür ama sayfa içeriğinde değildir;
-        varsa (yalnız bellekte) içeriğe katılır."""
-        page, kinds = self._open(number), set()
-        if number in self._values:
-            return page                 # daha önce okundu; içeriğe katılan alanlar artık not olarak durmaz
-        bare = self._undrawn(page) if self._form else ()
+        """Sayfayı açar. Form alanları ve notlar (damga, serbest metin) sayfada görünür ama sayfa içeriğinde değildir;
+        varsa sayfanın bellekteki kopyasında içeriğe katılırlar."""
+        self._drop_sheet()
+        page, drawn, first = self._open(number), False, number not in self._values
+        bare = self._undrawn(page) if self._form and first else ()
         if bare:                        # PDFium bunları ancak sayfa bir kez form ortamıyla açılınca tanır
             page.close()
             self._pdf[number - 1].close()
@@ -198,16 +228,26 @@ class Document:
         values, turn = self._values.setdefault(number, []), page.get_rotation() // 90 % 4
         for i in range(c.FPDFPage_GetAnnotCount(page.raw)):
             note = c.FPDFPage_GetAnnot(page.raw, i)
-            kinds.add(c.FPDFAnnot_GetSubtype(note))
-            values += self._value(note, i, turn) if self._form else []
+            flags = c.FPDFAnnot_GetFlags(note)
+            if flags & c.FPDF_ANNOT_FLAG_NOVIEW:        # Flatten yalnız "gizli" işaretine bakar, "ekranda gösterme"yi katardı
+                c.FPDFAnnot_SetFlags(note, flags | c.FPDF_ANNOT_FLAG_HIDDEN)
+            if first:
+                values += self._value(note, i, turn)
+            # görünümü olan her not ekranda çizilir, türü ne olursa olsun; açılır pencereyi Flatten kendisi atlar
+            drawn |= c.FPDFAnnot_GetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) > 2
             c.FPDFPage_CloseAnnot(note)
-        if kinds & {c.FPDF_ANNOT_WIDGET, c.FPDF_ANNOT_FREETEXT, c.FPDF_ANNOT_STAMP}:
-            box = page.get_bbox()       # Flatten, sayfa ağacından miras alınan kutuyu görmez, Letter sayar
+        if drawn:
+            # Flatten sayfanın sözlüğünü değiştirir: ağaçtan miras alınan yazı tiplerini ve kutuyu örter, sayfaların
+            # ortak kullandığı içeriğe yazar. Kopyada miras alınanlar sayfanın kendisindedir, ortak olan da ayrılır.
+            box = page.get_bbox()
+            self._sheet = _single(self._pdf, number - 1)
+            page.close()
+            page = self._sheet[0]
             page.set_mediabox(*box)
             page.set_cropbox(*box)
             c.FPDFPage_Flatten(page.raw, c.FLAT_NORMALDISPLAY)
             page.close()
-            page = self._open(number)
+            page = self._sheet[0]
         return page
 
     def _stale(self):
@@ -231,14 +271,23 @@ class Document:
         return bare if found else []
 
     def _value(self, note, i, turn):
-        """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri, _read'in verdiği harfler biçiminde."""
+        """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri: [(kod, yer, stil, nesne)], bkz. _read."""
         form, unseen = self._form, c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW
-        if c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET or c.FPDFAnnot_GetFlags(note) & unseen \
-                or c.FPDFAnnot_GetFormFieldType(form, note) not in TEXT_FIELDS \
-                or c.FPDFAnnot_GetFormFieldFlags(form, note) & 1 << 13:
+        free = c.FPDFAnnot_GetSubtype(note) == c.FPDF_ANNOT_FREETEXT        # görünümsüzse metni Contents'tedir
+        if c.FPDFAnnot_GetFlags(note) & unseen or not free and (not form or c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET):
             return []
+        # Fields'te yazılı olmayan alanın türünü PDFium bilmez (-1). Değeri dizgeyse metin ya da seçim alanıdır; sayfa form
+        # ortamıyla açılsa türü öğrenilirdi, ama PDFium o zaman düğme yazılarını da yeniden çizip "ı", "ş", "ğ"yi silerdi.
+        lost = not free and c.FPDFAnnot_GetFormFieldType(form, note) == -1 and self._stale() \
+            and c.FPDFAnnot_GetValueType(note, b"V") == c.FPDF_OBJECT_STRING
+        if not free and not lost and c.FPDFAnnot_GetFormFieldType(form, note) not in TEXT_FIELDS:
+            return []
+        bits = ctypes.c_float()
+        if not free and (c.FPDFAnnot_GetNumberValue(note, b"Ff", bits) and int(bits.value) if lost
+                         else c.FPDFAnnot_GetFormFieldFlags(form, note)) & 1 << 13:
+            return []                   # parola alanı
         drawn = re.search(r"T[jJ]\b|[)>]\s*['\"]|/\S+\s+Do\b", _string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL))
-        if drawn and not self._stale():
+        if drawn and (free or not self._stale()) or free and c.FPDFAnnot_HasKey(note, b"AP"):
             return []
         rect = c.FS_RECTF()
         c.FPDFAnnot_GetRect(note, rect)
@@ -249,13 +298,14 @@ class Document:
         points = re.search(r"(\d*\.?\d+|\d+\.)\s+Tf\b", _string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
         points = float(points[1]) if points else 0
         # V seçeneğin kodudur ("34"); görünen, adıdır. Liste kutusunda seçili olanla birlikte kutuya sığanlar görünür.
-        listed = c.FPDFAnnot_GetFormFieldType(form, note) == c.FPDF_FORMFIELD_LISTBOX
-        options = [k for k in range(c.FPDFAnnot_GetOptionCount(form, note))
+        listed = not free and c.FPDFAnnot_GetFormFieldType(form, note) == c.FPDF_FORMFIELD_LISTBOX
+        options = [k for k in range(0 if free or lost else c.FPDFAnnot_GetOptionCount(form, note))
                    if c.FPDFAnnot_IsOptionSelected(form, note, k) or listed and (k + 1) * (points or 10) <= high]
         rows = [_string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, k, *to)) for k in options] \
-            or _string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines()
+            or (_string(c.FPDFAnnot_GetStringValue, note, b"Contents" if free else b"V") if free or lost
+                else _string(c.FPDFAnnot_GetFormFieldValue, form, note)).splitlines()
         rows = [row for row in rows if row.strip()]
-        if rows and drawn:
+        if drawn:                       # eskimiş görünüm; alan boşaltılmışsa da eski değer sayfaya girmez
             c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
         step = high / max(1, len(rows))
         size = min(points, 1.2 * step) or max(4, min(10, 0.7 * step))
@@ -267,8 +317,8 @@ class Document:
             for k, ch in enumerate(row, 1):
                 x, y = cx + way[0] * k * pace + way[1] * down, cy + way[1] * k * pace - way[0] * down
                 ex, ey = x + way[0] * pace, y + way[1] * pace
-                box = (min(x, ex), min(y, ey), max(x, ex) + abs(way[1]), max(y, ey) + abs(way[0]))
-                out.append([ord(ch), x, y, box, style, ("alan", i)])
+                place = (x, y, min(x, ex), max(y, ey) + abs(way[0]), max(x, ex) + abs(way[1]), min(y, ey))
+                out.append((ord(ch), place, style, ("alan", i)))
         return out
 
     @_guarded
@@ -279,7 +329,7 @@ class Document:
         except pdfium.PdfiumError:
             return False
         view = _View(page)
-        fields = [view.point(ch[1], ch[2])[1] / view.height for ch in self._values[number]]      # görünümsüz alanlar
+        fields = [view.point(*ch[1][:2])[1] / view.height for ch in self._values[number]]      # görünümsüz alanlar
         bitmap = page.render(scale=0.5, grayscale=True)
         cut = int(bitmap.height * margin)
         rows = bytes(bitmap.buffer)[cut * bitmap.stride:(bitmap.height - cut) * bitmap.stride]
@@ -297,21 +347,27 @@ class Document:
                     page = copy[index]
                 except pdfium.PdfiumError:
                     continue
-                box = page.get_bbox()
-                if any(abs(a - b) > 0.5 for a, b in zip(box, page.get_mediabox())):
+                box, sheet = page.get_bbox(), [ctypes.c_float() for _ in range(4)]
+                known = c.FPDFPage_GetMediaBox(page.raw, *sheet)
+                if not known:           # kutu sayfa ağacındadır; PDFium onu sayfanın kopyasına yazar
+                    single = _single(copy, index)
+                    leaf = single[0]
+                    # PDFium kutuyu ağaçta bulamazsa Letter sayar. Sayfaya dokunulmaz: başvuru metni bu yanlışı
+                    # paylaşırsa Letter'ın dışında kalan satırların kaybı görünmez.
+                    known = c.FPDFPage_GetMediaBox(leaf.raw, *sheet) and leaf.get_bbox() == box
+                    single.close()
+                if known and any(abs(a - b.value) > 0.5 for a, b in zip(box, sheet)):
                     page.set_mediabox(*box)
                     cropped = True
-            if cropped:
-                copy.save(path)
+            if cropped:                 # şifreli belgenin kopyası şifresiz yazılır; PDFium kimi kopyada anahtarı yitirir
+                copy.save(path, flags=c.FPDF_REMOVE_SECURITY)
         finally:
             copy.close()
         return cropped
 
-    def _font(self, obj):
-        font = c.FPDFTextObj_GetFont(obj)
-        key = _address(font)
+    def _font(self, key):
         if key not in self._fonts:
-            buf = ctypes.create_string_buffer(256)
+            font, buf = ctypes.cast(key, c.FPDF_FONT), ctypes.create_string_buffer(256)
             c.FPDFFont_GetBaseFontName(font, buf, 256)
             name = re.sub(r"^[A-Z]{6}\+", "", buf.value.decode("utf-8", "replace"))
             flags, up, down = max(0, c.FPDFFont_GetFlags(font)), ctypes.c_float(), ctypes.c_float()
@@ -324,88 +380,86 @@ class Document:
                                 bool(flags & 1 << 6 or ITAL_NAME.search(name)), asc, desc)
         return self._fonts[key]
 
-    def _style(self, text, i, ptr):
-        """Harfin nesnesine ait (punto, yazı tipi bilgisi, yön). Bir nesnenin tüm harflerinde aynıdır."""
-        m = c.FS_MATRIX()
-        c.FPDFText_GetMatrix(text, i, m)
-        size = c.FPDFText_GetFontSize(text, i)
-        norm = math.copysign(math.hypot(m.a, m.b) or 1, size)       # eksi punto yazıyı ters çevirir
-        size = abs(size) * math.sqrt(abs(m.a * m.d - m.b * m.c))
-        return (size, self._font(ctypes.cast(ptr, c.FPDF_PAGEOBJECT)), (m.a / norm, m.b / norm))
+    def _style(self, matrix, size, font):
+        """Harfin nesnesine ait (punto, yazı tipi bilgisi, yön)."""
+        ma, mb, mc, md = struct.unpack("4f", matrix)
+        norm = math.copysign(math.hypot(ma, mb) or 1, size)     # eksi punto yazıyı ters çevirir
+        return abs(size) * math.sqrt(abs(ma * md - mb * mc)), self._font(font), (ma / norm, mb / norm)
 
     def _read(self, text):
-        """[harf, x, y, sağ ucun x ve y'si, stil, nesne] — PDF koordinatlarında, içerik sırasında."""
-        out, last, style = [], None, None
-        x, y, box = ctypes.c_double(), ctypes.c_double(), c.FS_RECTF()
-        px, py, pb = ctypes.byref(x), ctypes.byref(y), ctypes.byref(box)
-        raw = _address(text)
-        for i in range(c.FPDFText_CountChars(text)):
-            ptr = _object(raw, i)
-            if not ptr:
-                continue            # PDFium'un eklediği boşluk ya da satır sonu
-            if ptr != last:
-                last, style = ptr, self._style(text, i, ptr)
-            code = _unicode(raw, i)
-            if 0xDC00 <= code < 0xE000 and out and 0xD800 <= out[-1][0] < 0xDC00:
-                out[-1][0] = 0x10000 + (out[-1][0] - 0xD800 << 10) + code - 0xDC00
-                continue            # PDFium matematik harfi ve emojiyi iki yarım kod olarak verir
-            _origin(raw, i, px, py)
-            _box(raw, i, pb)
-            out.append([code, x.value, y.value, (box.left, box.bottom, box.right, box.top), style, ptr])
-        return out
+        """Harfler dört koşut listede, içerik sırasında: kodları, yerleri, stilleri, nesneleri.
+        Yer, PDF koordinatlarında (x, y, kutunun solu, üstü, sağı, altı)."""
+        total = _count(text)
+        owners = list(map(_owner, itertools.repeat(text), range(total)))
+        codes, order = _codes(text, total), range(total)
+        if None in owners:          # PDFium'un eklediği boşluk ya da satır sonu
+            codes, order = list(itertools.compress(codes, owners)), list(itertools.compress(order, owners))
+            owners = list(filter(None, owners))
+        # Stil, nesnenin ilk harfinden okunur: PDFium'un nesnenin içine eklediği boşluğun matrisi başkadır.
+        styles, turns = [], itertools.compress(range(1, len(owners)), map(operator.ne, owners, owners[1:]))
+        for first, stop in itertools.pairwise([0, *turns, len(owners)] if owners else ()):
+            _matrix(text, order[first], _MEMORY)
+            size = _points(text, order[first])
+            key = _MEMORY[:16], size or str(size), _font_of(owners[first])      # -0.0 ile 0.0 eşittir ama yönleri terstir
+            style = self._styles.get(key) or self._styles.setdefault(key, self._style(key[0], size, key[2]))
+            styles += [style] * (stop - first)
+        if any(0xDC00 <= code < 0xE000 for code in set(codes)):
+            codes, order, styles, owners = _pair(codes, order, styles, owners)
+        # İlk ikisi belleğe yazar ve None verir; değeri _place okur.
+        places = [_origin(text, i, _X, _Y) or _box(text, i, _BOX) or _place(_MEMORY) for i in order]
+        return codes, places, styles, owners
 
     def _chars(self, page, objects):
+        """Sayfanın harfleri, _read'in verdiği biçimde."""
+        self._styles.clear()            # anahtarında yazı tipinin adresi var; sayfa kapanınca başkasının olabilir
         text = c.FPDFText_LoadPage(page.raw)
         try:
-            chars = self._read(text)
+            chars = codes, places, styles, owners = self._read(text)
         finally:
             c.FPDFText_ClosePage(text)
-        ends = [i for i, ch in enumerate(chars) if i + 1 == len(chars) or chars[i + 1][5] != ch[5]
-                and abs(chars[i + 1][2] - ch[2]) + abs(chars[i + 1][1] - ch[1]) > 0.8 * ch[4][0]]
+        ends = [i for i in itertools.compress(range(len(owners)), map(operator.ne, owners, owners[1:]))
+                if abs(places[i + 1][1] - places[i][1]) + abs(places[i + 1][0] - places[i][0]) > 0.8 * styles[i][0]]
+        ends += [len(codes) - 1] if codes else []
         # PDFium satır sonundaki boşluğu siler, tireyi değiştirir, kimi nesneyi atlar. Doğrusu, nesne tek
         # başına okununca görülür: sayfadaki öteki metinler geçici olarak kapatılır.
         for o in objects:
-            c.FPDFPageObj_SetIsActive(o, False)
+            _activate(o, False)
         after = collections.defaultdict(list)       # harf sırası -> arkasına eklenecekler
         for i in ends:
-            ch = chars[i]
-            if ch[0] != 32 and self._last_code(page, ch[5]) == 32:
-                after[i].append([32, (ch[3][2] if ch[4][2][0] > 0.9 else ch[1]), ch[2], ch[3], ch[4], ch[5]])
-        for ch in chars:
-            if ch[0] == LINE_HYPHEN:
-                codes = [k[0] for k in self._alone(page, ctypes.cast(ch[5], c.FPDF_PAGEOBJECT))]
-                ch[0] = next((k for k in reversed(codes) if k in (0x2D, 0xAD)), 0x2D)
-        final = {ch[5]: i for i, ch in enumerate(chars)}
-        for ch, place in self._recover(page, objects, final, chars):
-            after[place].append(ch)
-        if not after:
-            return chars
-        out = after.pop(-1, [])
-        for i, ch in enumerate(chars):
-            out.append(ch)
-            out += after.get(i, ())
-        return out
+            if codes[i] != 32 and self._last_code(page, owners[i]) == 32:
+                x, y, *box = places[i]
+                after[i].append((32, (box[2] if styles[i][2][0] > 0.9 else x, y, *box), styles[i], owners[i]))
+        while LINE_HYPHEN in codes:
+            i = codes.index(LINE_HYPHEN)
+            alone = self._alone(page, ctypes.c_void_p(owners[i]))[0]
+            codes[i] = next((k for k in reversed(alone) if k in (0x2D, 0xAD)), 0x2D)
+        for ch, i in self._recover(page, objects, codes, places, owners):
+            after[i].append(ch)
+        for i in sorted(after, reverse=True):
+            for column, extra in zip(chars, zip(*after[i])):
+                column[i + 1:i + 1] = extra
+        return chars
 
     def _last_code(self, page, ptr):
-        obj = ctypes.cast(ptr, c.FPDF_PAGEOBJECT)
-        c.FPDFPageObj_SetIsActive(obj, True)
+        obj = ctypes.c_void_p(ptr)
+        _activate(obj, True)
         text = c.FPDFText_LoadPage(page.raw)
-        count = c.FPDFText_CountChars(text)
-        code = c.FPDFText_GetUnicode(text, count - 1) if count > 0 else 0
+        count = _count(text)
+        code = _unicode(text, count - 1) if count > 0 else 0
         c.FPDFText_ClosePage(text)
-        c.FPDFPageObj_SetIsActive(obj, False)
+        _activate(obj, False)
         return code
 
     def _alone(self, page, obj):
-        c.FPDFPageObj_SetIsActive(obj, True)
+        _activate(obj, True)
         text = c.FPDFText_LoadPage(page.raw)
         try:
             return self._read(text)
         finally:
             c.FPDFText_ClosePage(text)
-            c.FPDFPageObj_SetIsActive(obj, False)
+            _activate(obj, False)
 
-    def _recover(self, page, objects, final, chars):
+    def _recover(self, page, objects, codes, places, owners):
         """PDFium'un atladığı metin nesneleri: [(harf, içerik sırasında önündeki harfin yeri)].
 
         PDFium, genişliği sıfır çıkan nesneyi okumaz. Gömülü olmayan yazı tipinin yerine konan tipte
@@ -413,27 +467,75 @@ class Document:
         okunur. Kalın görünsün diye üst üste basılmış harfler de atlananlar arasındadır; onlar
         yerlerindeki eşlerinden tanınır ve eklenmez.
         """
-        out, place, spots = [], -1, collections.defaultdict(list)
-        for ch in chars:
-            spots[ch[0]].append(ch)
-        told = set().union(*(_labels(o) for o in objects if _address(o) in final))
-        for o in objects:
-            if (at := final.get(_address(o))) is not None:
+        final = dict(zip(owners, range(len(owners))))       # nesne -> son harfinin sırası
+        if len(final) == len(objects):
+            return []                   # atlanan yok
+        out, place, spots = [], -1, collections.defaultdict(list)       # harf -> yerleri
+        for code, spot in zip(codes, places):
+            spots[code].append(spot)
+
+        @functools.cache
+        def columns(code):              # harfin yerleri, 8 puntoluk sütunlarda
+            split = collections.defaultdict(list)
+            for spot in spots[code]:
+                split[spot[0] // 8].append(spot)
+            return split
+
+        found = [final.get(_address(o)) for o in objects]
+        told = None
+        for o, at in zip(objects, found):
+            if at is not None:
                 place = at
                 continue
             labels = _labels(o)
-            if labels & told:
-                continue                # etiketin metni ilk nesnesiyle okundu
-            told |= labels
+            if labels:
+                if told is None:
+                    told = set().union(*(_labels(k) for k, at in zip(objects, found) if at is not None))
+                if labels & told:
+                    continue            # etiketin metni ilk nesnesiyle okundu
+                told |= labels
             c.FPDFTextObj_SetTextRenderMode(o, c.FPDF_TEXTRENDERMODE_STROKE)
             c.FPDFPageObj_SetStrokeWidth(o, 1.0)
             c.FPDFPageObj_Transform(o, 1, 0, 0, 1, 0, 0)
-            new = [ch for ch in self._alone(page, o) if ch[0] and not any(
-                abs(ch[1] - k[1]) + abs(ch[2] - k[2]) < 0.15 * ch[4][0] for k in spots[ch[0]])]
+            new = [ch for ch in zip(*self._alone(page, o)) if ch[0] and not _twin(ch, columns(ch[0]))]
             for ch in new:              # nesnenin kendi harfleri birbirinin eşi sayılmaz
                 out.append((ch, place))
-                spots[ch[0]].append(ch)
+                columns(ch[0])[ch[1][0] // 8].append(ch[1])
         return out
+
+
+def _codes(text, total):
+    """Harf kodları. Toplu metinde her harf bir birim tutar; yalnız PDFium'un değiştirdiği tire orada 0xFFFE'dir."""
+    units = bytearray(2 * total + 2) if total > 9 else b""      # kısa metinde harf harf sormak daha ucuz
+    if not units or _bulk(text, 0, total, ctypes.byref(ctypes.c_char.from_buffer(units))) != total + 1:
+        return [_unicode(text, i) for i in range(total)]
+    codes = struct.unpack(f"{total}H", units[:-2])
+    return [_unicode(text, i) if code == 0xFFFE else code for i, code in enumerate(codes)] if 0xFFFE in codes else list(codes)
+
+
+def _pair(*chars):
+    """PDFium matematik harfi ve emojiyi iki yarım kod olarak verir; ikinci yarı birinciye katılır."""
+    out = []
+    for code, *rest in zip(*chars):
+        if 0xDC00 <= code < 0xE000 and out and 0xD800 <= out[-1][0] < 0xDC00:
+            out[-1][0] = 0x10000 + (out[-1][0] - 0xD800 << 10) + code - 0xDC00
+        else:
+            out.append([code, *rest])
+    return map(list, zip(*out))
+
+
+def _twin(ch, columns):
+    """Harfin aynısı aynı yere basılmış mı? columns: o harfin yerleri, 8 puntoluk sütunlarda."""
+    (x, y, *_), reach = ch[1], 0.15 * ch[2][0]
+    keys = [x // 8 - 1, x // 8, x // 8 + 1] if reach < 8 else list(columns)
+    return any(abs(x - k[0]) + abs(y - k[1]) < reach for key in keys for k in columns.get(key, ()))
+
+
+def _single(pdf, index):
+    """Sayfanın tek sayfalık belge olarak kopyası; sayfa ağacından miras alınanlar sayfanın kendisine yazılır."""
+    single = pdfium.PdfDocument.new()
+    single.import_pages(pdf, [index])
+    return single
 
 
 class _View:
@@ -466,13 +568,12 @@ def _string(get, *args):
 
 def _leaves(container, count, get, form=pdfium.PdfMatrix()):
     """Sayfadaki nesneler, içine alınmış (form) nesnelerin içindekilerle: (nesne, türü, sayfaya taşıyan matris)."""
-    for i in range(count(container)):
-        obj = get(container, i)
-        kind = c.FPDFPageObj_GetType(obj)
+    for obj in map(get, itertools.repeat(container), range(count(container))):
+        kind = _kind(obj)
         if kind == c.FPDF_PAGEOBJ_FORM:
             m = c.FS_MATRIX()
             c.FPDFPageObj_GetMatrix(obj, m)
-            yield from _leaves(obj, c.FPDFFormObj_CountObjects, c.FPDFFormObj_GetObject,
+            yield from _leaves(obj, c.FPDFFormObj_CountObjects, _form_object,
                                pdfium.PdfMatrix.from_raw(m).multiply(form))
         else:
             yield obj, kind, form
@@ -480,7 +581,7 @@ def _leaves(container, count, get, form=pdfium.PdfMatrix()):
 
 def _labels(obj):
     """Nesnenin ActualText etiketleri: metnin asıl yazımı. Aynı etiketi birkaç nesne paylaşabilir."""
-    marks = [c.FPDFPageObj_GetMark(obj, i) for i in range(c.FPDFPageObj_CountMarks(obj))]
+    marks = [c.FPDFPageObj_GetMark(obj, i) for i in range(_count_marks(obj))]
     size = ctypes.c_ulong()         # boş etiketi PDFium saymaz, harfleri nesne nesne okur
     return {_address(m) for m in marks if c.FPDFPageObjMark_GetParamValueType(m, b"ActualText") == c.FPDF_OBJECT_STRING
             and c.FPDFPageObjMark_GetParamStringValue(m, b"ActualText", None, 0, size) and size.value > 2}
@@ -512,25 +613,30 @@ def _cuts(pieces):
 
 def _assemble(chars, view, cuts=()):
     """Harfleri parçalara toplar: taban çizgisi değişince, büyük boşlukta ya da cuts'taki yerde yeni parça başlar."""
-    pieces, rotated, cur, span, last_obj, last_style, spot = [], [], None, None, None, None, None
-    upright, left, top, right_most, low_most = not view.turn, view.left, view.bottom + view.h, view.width + 1, view.height + 1
-    for code, px, py, box, style, obj in chars:
+    # Sözlükteki değerlerin yerel eşleri (right: x1, base, tall: size) harf başına sözlüğe bakmamak içindir.
+    pieces, rotated, cur, last_obj, last_style, spot_x, spot_y, spot_obj = [], [], None, None, None, None, None, None
+    upright, cutting, left, top = not view.turn, bool(cuts), view.left, view.bottom + view.h
+    right_most, low_most = view.width + 1, view.height + 1
+    for code, (px, py, x0, y1, x1, y0), style, obj in zip(*chars):
         if style is not last_style:
             last_style = style
             size, (name, bold, ital, asc, desc), way = style
             dx, dy = view.direction(*way)
             level = abs(dx - 1) <= 0.05 and abs(dy) <= 0.05
-            asc, desc, wide, broad = asc * size, desc * size, SPACE_GAP * size, BREAK_GAP * size
+            asc, desc, wide, broad, back = asc * size, desc * size, SPACE_GAP * size, BREAK_GAP * size, -0.5 * size
         if upright:
-            x, y, end = px - left, top - py, box[2] - left
+            x, y, end = px - left, top - py, x1 - left
         else:
             x, y = view.point(px, py)
-            end = max(view.point(box[0], box[1])[0], view.point(box[2], box[3])[0])
-        if not (-1 <= x <= right_most and -1 <= y <= low_most):
+            end = max(view.point(x0, y0)[0], view.point(x1, y1)[0])
+        if not (-1.0 <= x <= right_most and -1.0 <= y <= low_most):
             continue                # kesim alanı dışındaki metin sayfada görünmez
-        if 0 < code < 32 and code != 9:
+        if 31 < code < 0xD800:
+            text = chr(code)
+        elif 0 < code < 32 and code != 9:
             continue                # yazı tipinin harf yerine koyduğu denetim karakteri
-        text = chr(code) if code and not 0xD800 <= code < 0xE000 else "\ufffd"
+        else:
+            text = chr(code) if code and not 0xD800 <= code < 0xE000 else "\ufffd"
         if not level:
             if obj == last_obj:
                 rotated[-1] += text
@@ -538,65 +644,73 @@ def _assemble(chars, view, cuts=()):
                 rotated.append(text)
             last_obj = obj
             continue
-        if cur and spot == (obj, px, py):       # birleşik harf ya da ActualText: tek yere basılmış birkaç harf
-            span["text"] += text
-            cur["x1"] = max(cur["x1"], end)
+        if px == spot_x and py == spot_y and obj == spot_obj:   # birleşik harf ya da ActualText: tek yere basılmış birkaç harf
+            texts.append(text)
+            if end > right:
+                right = cur["x1"] = end
             if not text.isspace():
                 ink = end
             continue
-        spot = (obj, px, py) if box[3] > box[1] else None       # PDFium'un araya koyduğu boşluğun kutusu boştur
-        if cur:
-            gap = x - cur["x1"]
-            # Tarama katmanında satır hafif eğik olabilir; punto değişmişse kayma üst ya da alt simgedir.
-            slack = 0.3 if abs(cur["size"] - size) < 0.1 * size else 0.1
-            if cuts and not text.isspace() and x - ink > wide \
-                    and any(ink - 1 <= at < x and abs(base - y) < 0.6 * size for base, at in cuts):
+        if y1 > y0:
+            spot_x, spot_y, spot_obj = px, py, obj
+        else:
+            spot_x = None           # PDFium'un araya koyduğu boşluğun kutusu boştur
+        if cur is not None:
+            gap = x - right
+            if cutting and not text.isspace() and x - ink > wide \
+                    and any(ink - 1 <= at < x and abs(line - y) < 0.6 * size for line, at in cuts):
                 gap = broad         # bu aralığa başka bir parça basılmış
-        if not cur or not -0.5 * size < gap < broad or abs(y - cur["base"]) >= slack * size:
-            span = {"text": text, "size": size, "font": name, "bold": bold, "ital": ital}
+        # Tarama katmanında satır hafif eğik olabilir; punto değişmişse kayma üst ya da alt simgedir.
+        if cur is None or not back < gap < broad \
+                or y != base and abs(y - base) >= (0.3 if abs(tall - size) < 0.1 * size else 0.1) * size:
+            texts, right, base, tall, ink, span_size, span_font = [text], end, y, size, end, size, name
+            span = {"text": texts, "size": size, "font": name, "bold": bold, "ital": ital}
             cur = {"x0": x, "y0": y - asc, "x1": end, "y1": y - desc, "base": y, "size": size, "spans": [span]}
             pieces.append(cur)
-            ink = end
             continue
-        if gap > wide and not text.isspace() and not span["text"][-1].isspace():
-            span["text"] += " "
-        if span["size"] == size and span["font"] == name:
-            span["text"] += text
+        if gap > wide and not text.isspace() and not texts[-1].isspace():
+            texts.append(" ")
+        if span_size == size and span_font == name:
+            texts.append(text)
         else:
-            span = {"text": text, "size": size, "font": name, "bold": bold, "ital": ital}
-            cur["spans"].append(span)
+            texts, span_size, span_font = [text], size, name
+            cur["spans"].append({"text": texts, "size": size, "font": name, "bold": bold, "ital": ital})
             cur["y0"], cur["y1"] = min(cur["y0"], y - asc), max(cur["y1"], y - desc)
-            cur["size"] = max(cur["size"], size)
-        if end > cur["x1"]:
-            cur["x1"] = end
-        if not text.isspace():
+            tall = cur["size"] = max(tall, size)
+        if end > right:
+            right = cur["x1"] = end
+        if cutting and not text.isspace():
             ink = end
+    for piece in pieces:
+        for span in piece["spans"]:
+            span["text"] = "".join(span["text"])
     return pieces, [t.strip() for t in rotated if t.strip()]
 
 
 def _count_grids(view, paths):
     """Çizgili tablo sayısı: en az üç yatay ve üç dikey çizginin kesiştiği öbekler."""
-    lines = []          # (yatay mı, sabit koordinat, baş, son)
+    x, y = ctypes.c_float(), ctypes.c_float()
+    lines, px, py = [], ctypes.byref(x), ctypes.byref(y)        # lines: (yatay mı, sabit koordinat, baş, son)
     for obj, form in paths:
         m = c.FS_MATRIX()
         c.FPDFPageObj_GetMatrix(obj, m)
         prev = start = None
         for i in range(min(c.FPDFPath_CountSegments(obj), 2000)):
-            seg = c.FPDFPath_GetPathSegment(obj, i)
-            x, y = ctypes.c_float(), ctypes.c_float()
-            c.FPDFPathSegment_GetPoint(seg, x, y)
+            seg = _segment(obj, i)
+            _segment_point(seg, px, py)
             point = view.point(*form.on_point(m.a * x.value + m.c * y.value + m.e, m.b * x.value + m.d * y.value + m.f))
-            kind = c.FPDFPathSegment_GetType(seg)
+            kind = _segment_kind(seg)
             if kind == c.FPDF_SEGMENT_MOVETO:
                 start = point
             ends = [(prev, point)] if kind == c.FPDF_SEGMENT_LINETO and prev else []
-            if c.FPDFPathSegment_GetClose(seg) and start:
+            if _segment_closes(seg) and start:
                 ends.append((point, start))
             for (ax, ay), (bx, by) in ends:
-                if abs(ay - by) < 1 and abs(ax - bx) > 8:
-                    lines.append((True, ay, min(ax, bx), max(ax, bx)))
-                elif abs(ax - bx) < 1 and abs(ay - by) > 8:
-                    lines.append((False, ax, min(ay, by), max(ay, by)))
+                level = abs(ay - by) < 1
+                at, low, high, long = (ay, *sorted((ax, bx)), view.width) if level else (ax, *sorted((ay, by)), view.height)
+                low, high = max(low, 0), min(high, long)        # kesim alanının dışı görünmez, orada kesişim aranmaz
+                if (level or abs(ax - bx) < 1) and high - low > 8:
+                    lines.append((level, at, low, high))
             prev = point
     across, down = [ln for ln in lines if ln[0]][:1500], [ln for ln in lines if not ln[0]][:1500]
     group = list(range(len(across) + len(down)))

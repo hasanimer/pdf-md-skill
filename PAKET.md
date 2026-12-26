@@ -39,7 +39,7 @@ with Document("belge.pdf") as doc:
 | `doc.metadata` | belge bilgileri (`title`, `author`, `producer` …) |
 | `doc.truncated` | dosyanın sonu eksik mi (yarım inmiş olabilir) |
 | `doc.is_blank(n, margin=0.12)` | sayfanın üstteki ve alttaki %12'lik kuşağı dışında görünen bir şey yok mu; gövdenin ilk satırları da bu kuşağa düşebilir |
-| `doc.save_visible(yol)` | kesilmiş sayfaları görünen alana indirilmiş kopya; kesilmiş sayfa yoksa yazmaz, `False` döner |
+| `doc.save_visible(yol)` | kesilmiş sayfaları görünen alana indirilmiş kopya; kesilmiş sayfa yoksa yazmaz, `False` döner. Açılış parolası istemeyen şifreli belgenin kopyası şifresiz yazılır |
 
 `Page` alanları:
 

@@ -17,13 +17,21 @@ keywords = ["pdf", "pdfium", "text-extraction", "turkish", "türkçe"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
+    "Natural Language :: English",
     "Natural Language :: Turkish",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Text Processing",
 ]
 
 [project.urls]
+Documentation = "https://github.com/hasanimer/pdf-md-skill/blob/main/PAKET.md"
 Repository = "https://github.com/hasanimer/pdf-md-skill"
 Issues = "https://github.com/hasanimer/pdf-md-skill/issues"
 

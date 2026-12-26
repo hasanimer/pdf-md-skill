@@ -87,7 +87,7 @@ def test_roundtrip(tmp):
     assert EXACT in run("verify", os.path.join(tmp, "temel-md", "temel.md"), pdf)
 
 
-def test_options(tmp):
+def test_output_options(tmp):
     """--raw-text, --split-level, --page-markers, sayfa aralığı."""
     pdf = story_pdf(os.path.join(tmp, "secenek.pdf"), basic_html(), "KARAR DERGISI", "Sayfa {i} / {n}")
     raw = os.path.join(tmp, "ham")
@@ -1111,6 +1111,222 @@ def test_cropped_pages(tmp):
     assert "EKSİK" not in run("verify", files[2], files[0])
 
 
+# ---- başlık mı üstbilgi mi ----------------------------------------------------------------------------------
+
+def test_numbered_headings_at_page_top_are_not_a_header(tmp):
+    """Her sayfanın başındaki "MADDE n" gövde puntosunda da olsa içeriktir; bölüm boyunca yinelenen "BÖLÜM n" üstbilgidir."""
+    def article(p, pno):
+        put(p, 72, 60, f"MADDE {pno}")
+        body(p, rows=30)
+        put(p, 290, 800, str(pno), 9)
+    toc = [[1, f"MADDE {i}", i] for i in range(1, 5)]
+    files = draw_pdf(tmp, "madde", 4, article, toc=toc)
+    _, md = converted(files)
+    assert [f"# MADDE {i}" in md for i in range(1, 5)] == [True] * 4, md[:300]
+    exact(files)
+    _, md = converted(draw_pdf(tmp, "yerimsiz", 4, article))
+    assert all(f"MADDE {i}" in md for i in range(1, 5)), md[:300]
+
+    def running(p, pno):
+        put(p, 72, 45, f"BÖLÜM {(pno - 1) // 4 + 1}", 9)
+        if pno % 4 == 1:
+            put(p, 72, 90, f"BÖLÜM {(pno - 1) // 4 + 1}", 15, "hebo")
+        body(p, top=120, rows=30)
+        put(p, 290, 800, str(pno), 9)
+    files = draw_pdf(tmp, "bolum", 12, running, toc=[[1, f"BÖLÜM {i + 1}", 4 * i + 1] for i in range(3)])
+    _, md = converted(files)
+    assert [ln for ln in md.split("\n") if "BÖLÜM" in ln] == ["# BÖLÜM 1", "# BÖLÜM 2", "# BÖLÜM 3"], md[:300]
+    exact(files)
+
+
+def test_bookmarked_plain_headings_are_kept(tmp):
+    """Sayfa başındaki, sayfayla birlikte artan numaralı satır üstbilgiye benzese de yer imi onu gösteriyorsa başlıktır."""
+    def page(p, pno):
+        put(p, 72, 60, f"Bölge {pno} Raporu")
+        body(p, rows=30)
+        put(p, 290, 800, str(pno), 9)
+    files = draw_pdf(tmp, "bolge", 4, page, toc=[[1, f"Bölge {i} Raporu", i] for i in range(1, 5)])
+    _, md = converted(files)
+    assert re.findall(r"(?m)^# Bölge (\d) Raporu$", md) == ["1", "2", "3", "4"], md[:300]
+    exact(files)
+
+
+def test_bookmarked_name_in_the_header_stays_a_header(tmp):
+    """Bölüm adı hem üstbilgide hem başlıkta geçiyorsa yer imi başlığa bağlanır; üstbilgi yine atılır."""
+    names = ["Giriş", "Yöntem", "Bulgular"]
+
+    def page(p, pno):
+        put(p, 72, 45, names[(pno - 1) // 3], 9)
+        if pno % 3 == 1:
+            put(p, 72, 90, names[(pno - 1) // 3], 15, "hebo")
+        body(p, top=120, rows=30)
+    files = draw_pdf(tmp, "adli", 9, page, toc=[[1, name, 3 * i + 1] for i, name in enumerate(names)])
+    _, md = converted(files)
+    assert [ln for ln in md.split("\n") if ln.strip("# ") in names] == ["# " + n for n in names], md[:300]
+    exact(files)
+
+
+def test_page_numbers_named_in_the_bookmarks_are_not_headings(tmp):
+    """Yer imleri "1", "Sayfa 2", "iii" diye adlandırılmışsa sayfa numaraları başlığa dönüşüp paragrafı bölmez."""
+    roman = ["i", "ii", "iii", "iv", "v", "vi", "vii"]
+    for name in (str, "Sayfa {}".format, lambda n: roman[n - 1], lambda n: f"- {n} -"):
+        def page(p, pno):
+            for row in range(48):
+                put(p, 72, 80 + 14 * row, "uygun bulunmuştur." if pno == 7 and row == 47 else DOLU)
+            put(p, 285, 805, name(pno), 9)
+        files = draw_pdf(tmp, "numarali", 7, page, toc=[[1, name(n), n] for n in range(1, 8)])
+        _, md = converted(files)
+        assert len(md.split("---\n", 2)[-1].split("\n\n")) == 1 and "#" not in md, (name(1), md[-600:])
+        exact(files)
+
+    def section(p, pno):                # her beş sayfada baştan başlayan numara, uzun belgede seyrek kalır
+        body(p, rows=6)
+        put(p, 285, 805, f"- {(pno - 1) % 5 + 1} -", 9)
+    files = draw_pdf(tmp, "bastan", 60, section, toc=[[1, f"- {(n - 1) % 5 + 1} -", n] for n in range(1, 61)])
+    assert not re.search(r"(?m)^#", converted(files)[1])
+
+    def header(p, pno):                 # numaralı üstbilginin adı yalnız bir sayfada yer imidir
+        put(p, 72, 45, f"{pno} YARGITAY KARARLARI", 9)
+        body(p, top=100, rows=40)
+    files = draw_pdf(tmp, "adlari", 6, header, toc=[[1, "YARGITAY KARARLARI", 3]])
+    assert "KARARLARI" not in converted(files)[1].split("---\n", 2)[-1]
+
+    def chapter(p, pno):                # yer imi "1", "2" olan bölüm numarası, altta aynı sayıyı taşıyan sayfa numarası
+        if pno % 2 == 0:
+            put(p, 290, 50, str(pno // 2))
+        body(p, top=100, rows=40)
+        put(p, 290, 805, str(pno), 9)
+    files = draw_pdf(tmp, "bolumno", 8, chapter, toc=[[1, str(n), 2 * n] for n in range(1, 5)])
+    md = converted(files)[1]
+    got = re.findall(r"(?m)^# (\d+)$", md)
+    assert got == ["1", "2", "3", "4"], got
+
+
+def test_other_numbered_headings_at_page_top_are_kept(tmp):
+    """Geçici ve ek maddeler, "MADDE 12/3", "Karar No: 4" ve numarası baştan başlayan ikinci kanunun maddeleri üstbilgi değildir."""
+    kinds = ["GEÇİCİ MADDE {}", "Geçici Madde {} –", "EK MADDE {}", "MADDE 12/{}", "Karar No: {}"]
+    for names in [[kind.format(n) for n in range(1, 7)] for kind in kinds] + [[f"MADDE {n}" for n in (1, 2, 3, 4, 1, 2, 3, 4)]]:
+        def page(p, pno):
+            put(p, 72, 60, names[pno - 1])
+            body(p, rows=30)
+            put(p, 290, 800, str(pno), 9)
+        files = draw_pdf(tmp, "ustte", len(names), page)
+        _, md = converted(files)
+        assert [ln for ln in re.sub(r"[#*\\]", "", md).split("\n") if ln.strip() in names] == names, (names[0], md[:300])
+        exact(files)
+
+
+def test_numbered_labels_that_are_not_headings(tmp):
+    """Sayfa altındaki "Ek-n" etiketi ve altındaki başlığı yineleyen "KARAR n" üstbilgisi metnin arasına girmez."""
+    def annex(p, pno):
+        for row in range(48):
+            put(p, 72, 80 + 14 * row, "uygun bulunmuştur." if pno == 6 and row == 47 else DOLU)
+        put(p, 285, 805, f"Ek-{pno}", 9)
+    files = draw_pdf(tmp, "ek", 6, annex)
+    assert "Ek-" not in converted(files)[1]
+    exact(files)
+
+    def repeated(p, pno):
+        put(p, 72, 45, f"KARAR {pno}", 9)
+        put(p, 72, 90, f"KARAR {pno}", 15, "hebo")
+        body(p, top=120, rows=30)
+    for toc in (None, [[1, f"KARAR {n}", n] for n in range(1, 7)]):
+        files = draw_pdf(tmp, "yineleyen", 6, repeated, toc=toc)
+        _, md = converted(files)
+        assert re.findall(r"(?m)^.*KARAR \d$", md) == [f"# KARAR {n}" for n in range(1, 7)], md[:300]
+        exact(files)
+
+
+def test_emphasis_inside_a_paragraph_is_not_a_heading(tmp):
+    """--headings gövde puntosundaki kalın stile düzey verse de paragrafın ortasındaki kalın cümle başlık olmaz."""
+    def page(p, pno):
+        put(p, 72, 80, f"KARAR ÖZETİ {pno}", 11, "hebo")
+        for row in range(12):
+            if row == 5:
+                put(p, 72, 110 + 14 * row, "Her zaman ve her koşulda uygulanacak olan usul budur, bunu ifade ettik. Bugün", 11, "hebo")
+            else:
+                put(p, 72, 110 + 14 * row, DOLU.rstrip(",") + "." if row == 4 else "uygun bulunmuştur." if row == 11 else DOLU)
+    files = draw_pdf(tmp, "vurgu", 3, page)
+    _, md = converted(files, "--headings", "11b=2")
+    assert re.findall(r"(?m)^#+ .*", md) == [f"## KARAR ÖZETİ {n}" for n in (1, 2, 3)], md[:900]
+    exact(files)
+
+
+def test_given_heading_level_survives_joining(tmp):
+    """--headings ile verilen düzey, satır önceki paragrafın hemen altında olsa da yer imi olsa da uygulanır."""
+    def page(p, pno):
+        for row in range(6):
+            put(p, 72, 100 + 14 * row, DOLU if row < 5 else DOLU.rstrip(",") + ".")
+        put(p, 72, 184, "YENİ BÖLÜMDEKİ UYGULAMA ESASLARI VE YÜRÜRLÜK TARİHİ", 12, "hebo")
+        body(p, top=198, rows=20)
+    for toc in ([[1, "YENİ BÖLÜMDEKİ UYGULAMA ESASLARI VE YÜRÜRLÜK TARİHİ", 1]], None):
+        files = draw_pdf(tmp, "duzey", 1, page, toc=toc)
+        _, md = converted(files, "--headings", "12b=2")
+        assert "\n## YENİ BÖLÜMDEKİ UYGULAMA ESASLARI VE YÜRÜRLÜK TARİHİ\n" in md, (toc, md[:900])
+        exact(files)
+        _, md = converted(files, "--headings", "12b=0")
+        assert "# YENİ" not in md, (toc, md[:900])
+
+
+def test_page_markers_inside_a_paragraph(tmp):
+    """Birkaç sayfa süren paragrafta her sayfanın işareti, sayfanın başladığı yerdedir; metin denetimini etkilemez."""
+    def page(p, pno):
+        for row in range(50):
+            put(p, 72, 60 + 14 * row, DOLU.replace("Dava", f"S{pno}") if row == 0 else DOLU)
+    files = draw_pdf(tmp, "isaret", 4, page)
+    for options in ((), ("--raw-text",), ("--dehyphenate",)):
+        _, md = converted(files, "--page-markers", *options)
+        assert re.findall(r"<!-- s\. (\d+) -->", md) == ["1", "2", "3", "4"], (options, md[:300])
+        assert all(re.search(rf"<!-- s\. {i} -->\s*S{i} ", md) for i in range(1, 5)), options
+        exact(files)
+
+
+def test_page_marker_in_a_long_bold_paragraph(tmp):
+    """Başlık stilindeki uzun kalın paragraf sayfa değiştirse de işaret, yeni sayfanın başladığı yerdedir."""
+    def page(p, pno):
+        for row in range(48):
+            bold = pno == 1 and row >= 44 or pno == 2 and row < 4
+            text = DOLU.replace("Dava", f"S{pno}") if row == 0 else DOLU
+            put(p, 72, 80 + 14 * row, "uygun bulunmuştur." if row in (3, 43) else text, 11, "hebo" if bold else "helv")
+    files = draw_pdf(tmp, "kalin", 3, page)
+    _, md = converted(files, "--page-markers")
+    assert re.findall(r"<!-- s\. (\d+) -->", md) == ["1", "2", "3"], md[:300]
+    assert all(re.search(rf"<!-- s\. {i} -->\s*\**S{i} ", md) for i in (1, 2, 3)), md
+    exact(files)
+
+    def split(p, pno):                  # iki sayfaya bölünmüş başlık bölünmez, işaret ardından gelir
+        for row in range(48):
+            if pno == 1 and row == 47 or pno == 2 and row == 0:
+                put(p, 72, 80 + 14 * row, ("KİŞİSEL VERİLERİN SAKLANMASINA VE KORUNMASINA", "İLİŞKİN ESASLAR")[pno - 1], 11, "hebo")
+            else:
+                put(p, 72, 80 + 14 * row, "uygun bulunmuştur." if row in (46, 47) else DOLU)
+    files = draw_pdf(tmp, "bolunmus", 2, split)
+    _, md = converted(files, "--page-markers", "--headings", "11b=2")
+    assert re.search(r"## KİŞİSEL .* KORUNMASINA İLİŞKİN ESASLAR\n\n<!-- s\. 2 -->\n\nDava", md), md[-900:]
+    exact(files)
+
+
+def test_probe_looks_at_both_ends(tmp):
+    """Tablo örneklemi belgenin sonunu da kapsar."""
+    def page(p, pno):
+        body(p, rows=20)
+        for i in range(5 if pno > 15 else 0):
+            p.draw_line((72, 500 + 20 * i), (400, 500 + 20 * i))
+            p.draw_line((72 + 82 * i, 500), (72 + 82 * i, 580))
+    pdf, _, _ = draw_pdf(tmp, "tablo", 29, page)
+    out = run("probe", pdf)
+    assert "Örneklem (15 sayfa)" in out and " 0 tablo" not in out and "UYGUN DEĞİL" in out, out
+    assert "Örneklem (4 sayfa)" in run("probe", pdf, "--start-page", "26")
+
+
+def test_page_range_is_checked(tmp):
+    """0 "verilmedi" sayılmaz; geçersiz aralık bütün belgeyi işlemez."""
+    pdf, out, _ = draw_pdf(tmp, "aralik", 3, lambda p, pno: body(p, rows=10))
+    for option in ("--start-page", "--end-page"):
+        assert "sayfa aralığı geçersiz" in run("convert", pdf, out, option, "0", ok=False)
+    assert not os.path.exists(out)
+
+
 # ---- bölme --------------------------------------------------------------------------------------------------
 
 def test_split_rerun(tmp):
@@ -1151,6 +1367,85 @@ def test_two_documents_in_one_folder(tmp):
     run("convert", a[0], out, "--split-level", "1")
     run("convert", b[0], out)
     assert os.path.exists(os.path.join(out, "00-icindekiler.md")) and len(os.listdir(os.path.join(out, "bolumler"))) == 4
+
+
+def test_index_of_another_document_is_never_removed(tmp):
+    """Dizin sonradan başka belgeninkiyle değişmişse eski rapor onu ve bölümleri sildirmez."""
+    def page(p, pno):
+        put(p, 72, 90, f"Karar {pno}", 14, "hebo")
+        body(p, top=120, rows=30)
+    pdf, out, _ = draw_pdf(tmp, "eski", 3, page)
+    index, parts = os.path.join(out, "00-icindekiler.md"), os.path.join(out, "bolumler")
+    for other in ("# Dizin\n\nKaynak: `baska.pdf`\n", "# Elle yazılmış\n"):
+        run("convert", pdf, out, "--split-level", "1")
+        with open(index, "w", encoding="utf-8") as f:
+            f.write(other)
+        run("convert", pdf, out)
+        assert read(index) == other and len(os.listdir(parts)) == 3, other
+        os.remove(index)
+
+
+def test_failed_write_keeps_the_previous_output(tmp):
+    """Yeni dosyaların hepsi yazılmadan ne eskiler silinir ne de üzerlerine yazılır."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    old, removed = os.path.join(tmp, "a.md"), []
+    with open(old, "w", encoding="utf-8") as f:
+        f.write("eski")
+    try:
+        pdf2md.write_files(tmp, {"a.md": "yeni", "bolumler/b.md": None}, lambda: removed.append(1))
+        raise AssertionError("hata bekleniyordu")
+    except TypeError:
+        pass
+    assert read(old) == "eski" and not removed and os.listdir(tmp) == ["a.md"], os.listdir(tmp)
+    pdf2md.write_files(tmp, {"a.md": "yeni", "bolumler/b.md": "b"}, lambda: removed.append(read(old)))
+    assert removed == ["eski"] and read(old) == "yeni" and sorted(os.listdir(tmp)) == ["a.md", "bolumler"]
+
+
+def test_blocked_target_does_not_cost_the_old_parts(tmp):
+    """Yeni dosya yerine konamıyorsa (kilitli dosya) önceki dizin ve bölümler silinmiş olmaz."""
+    def page(p, pno):
+        put(p, 72, 90, f"Karar {pno}", 14, "hebo")
+        body(p, top=120, rows=30)
+    pdf, out, md = draw_pdf(tmp, "kilit", 3, page)
+    run("convert", pdf, out, "--split-level", "1")
+    os.remove(md)
+    os.mkdir(md)
+    assert "yazılamadı" in run("convert", pdf, out, ok=False)
+    assert os.path.exists(os.path.join(out, "00-icindekiler.md")) and len(os.listdir(os.path.join(out, "bolumler"))) == 3
+    os.rmdir(md)
+    run("convert", pdf, out)
+    assert sorted(os.listdir(out)) == ["bolumler", "kilit.md", "kilit.rapor.json"] and not os.listdir(os.path.join(out, "bolumler"))
+
+
+def test_linked_or_restricted_output_stays_so(tmp):
+    """Çıktı dosyası bağlantıysa gösterdiği dosya yenilenir; başkalarına kapatılmış dosya açılmaz."""
+    if os.name == "nt":
+        return
+    pdf, out, md = draw_pdf(tmp, "baglanti", 1, lambda p, pno: body(p, rows=10))
+    report, target = md[:-3] + ".rapor.json", os.path.join(tmp, "hedef.md")
+    run("convert", pdf, out)
+    os.replace(md, target)
+    os.symlink(target, md)
+    os.chmod(report, 0o600)
+    with open(target, "w", encoding="utf-8") as f:
+        f.write("eski")
+    run("convert", pdf, out)
+    assert os.path.islink(md) and "Dava konusu" in read(target), read(target)[:200]
+    assert os.stat(report).st_mode & 0o777 == 0o600, oct(os.stat(report).st_mode)
+
+
+def test_document_named_like_the_index(tmp):
+    """Adı dizin dosyasınınkiyle aynı olan PDF bölünmez, hiçbir şey yazılmaz; bölünmeden yeniden yeniden dönüştürülür."""
+    def page(p, pno):
+        put(p, 72, 90, f"Karar {pno}", 14, "hebo")
+        body(p, top=120, rows=30)
+    pdf, out, md = draw_pdf(tmp, "00-icindekiler", 3, page)
+    assert "yeniden adlandır" in run("convert", pdf, out, "--split-level", "1", ok=False)
+    assert not os.path.exists(out)
+    for _ in range(2):
+        run("convert", pdf, out)
+        assert "Karar 3" in read(md)
 
 
 def test_split_without_that_level(tmp):
@@ -1264,6 +1559,50 @@ def test_verify_swapped_and_transposed_numbers(tmp):
         assert "EKSİK [1] 7 FAZLA [1] 8" in out, out
 
 
+def test_verify_double_print_on_another_page(tmp):
+    """Üstbilgisi yalnız ikinci sayfada çift basılmış belgede ilk sayfadaki aynı sözlü başlığın kaybı görünür."""
+    head = "KARAR DERGİSİ İKİNCİ SAYI ÖZETLERİ"
+
+    def page(p, pno):
+        put(p, 72, 45, head, 9)
+        if pno == 1:
+            put(p, 72, 130, head, 15, "hebo")
+        body(p, top=180, rows=30)
+        if pno == 2:
+            put(p, 72.4, 45, head, 9)       # ardı ardına basılmış kopyayı PDFium kendisi siler
+    files = draw_pdf(tmp, "cift", 4, page)
+    _, md = converted(files)
+    assert md.count(head) == 1, md[:300]
+    exact(files)
+    assert [d["p"] for d in json.loads(read(files[2][:-3] + ".rapor.json"))["doubled"]] == [2]
+    out, code = replaced(files, (f"# {head}\n", "\n"))
+    assert EXACT not in out and "KARARDERGİSİİKİNCİSAYIÖZETLERİ" in re.sub(r"\s", "", out), out
+
+
+def test_verify_sees_colons_the_option_did_not_remove(tmp):
+    """--strip-colon yalnız başlık sonundakini siler: gövdedeki saatin ':' işareti ve silinen başlık fark olarak görünür."""
+    def page(p, pno):
+        put(p, 72, 90, f"Konu {'abcd'[pno - 1]}:", 14, "hebo")
+        put(p, 72, 120, f"Duruşma saat 1{pno}:30 olarak belirlendi.")
+        body(p, top=150, rows=20)
+    files = draw_pdf(tmp, "saat", 4, page)
+    _, md = converted(files, "--strip-colon")
+    assert "# Konu b\n" in md, md[:300]
+    exact(files)
+    for change, lost in ((("12:30", "1230"), "EKSİK [1] :"), (("# Konu b\n", "# Konu\n"), "EKSİK [2] b:")):
+        out, _ = replaced(files, change)
+        assert lost in out, (change, out)
+
+
+def test_verify_empty_markdown_of_a_short_document(tmp):
+    """Birkaç harflik belgede de boşaltılmış Markdown kabul edilmez."""
+    files = draw_pdf(tmp, "kisa", 1, lambda p, pno: put(p, 72, 100, "Merhaba."))
+    converted(files)
+    exact(files)
+    out, code = replaced(files, ("Merhaba.", ""))
+    assert code and "BAŞARISIZ" in out, out
+
+
 def test_verify_heading_printed_twice(tmp):
     """Kalın görünsün diye iki kez basılmış başlığın sözleri gövdede de geçiyorsa doğru çıktı geçer, silineni kalır."""
     head = "Davalının temyiz itirazları"
@@ -1281,6 +1620,80 @@ def test_verify_heading_printed_twice(tmp):
     exact(files)
     found = next(ln for ln in md.split("\n") if ln.strip("#* ") == head)
     assert "TAM EŞLEŞME" not in replaced(files, (found + "\n", "\n"))[0]
+
+
+def test_verify_bold_header_on_a_page_with_a_table(tmp):
+    """Kalın görünsün diye iki kez basılmış üstbilgi, tablolu ya da boş sayfada doğru çıktıyı başarısız göstermez."""
+    def page(p, pno, fields, when):
+        def head(dx):
+            for x, text in ((72, "YARGITAY KARARLARI DERGİSİ"), (440, "Cilt 40 Sayı 3"))[:fields]:
+                put(p, x + dx, 45, text, 9)
+        head(0)
+        if when == "hemen":
+            head(0.4)
+        body(p, top=100, rows=12)
+        for r in range(8):
+            for col in range(4):
+                put(p, 72 + 115 * col, 290 + 16 * r, f"Kalem {pno}{r}" if col == 0 else f"{(r + 3) * (col + 2) + pno}.{r}{col}0,{col}{r}")
+        body(p, top=440, rows=20)
+        if when == "sonra":
+            head(0.4)
+    for fields, when in ((1, "hemen"), (2, "hemen"), (2, "sonra")):
+        files = draw_pdf(tmp, "tablolu", 4, lambda p, pno: page(p, pno, fields, when))
+        assert "YARGITAY" not in converted(files)[1], (fields, when)
+        exact(files)
+
+    def shadow(p, pno):                 # kopya, boş sayfada üstbilginin hemen ardındadır; PDFium onu kendisi siler
+        put(p, 72, 45, "YARGITAY KARARLARI DERGİSİ", 9)
+        if pno != 2:
+            body(p, top=100, rows=40)
+        put(p, 73.2, 45, "YARGITAY KARARLARI DERGİSİ", 9)
+    files = draw_pdf(tmp, "golge", 4, shadow)
+    converted(files)
+    exact(files)
+
+
+def test_verify_repeated_heading_that_was_printed_twice(tmp):
+    """PDF'te kalın görünsün diye iki kez basılmış başlık Markdown'da iki kez yazılırsa fazlalık görünür."""
+    def page(p, pno):
+        body(p, top=100, rows=8)
+        for dx in (0, 0.4):
+            put(p, 72 + dx, 235, f"Davalının temyiz itirazları {pno}", 13, "hebo")
+        body(p, top=260, rows=20)
+    files = draw_pdf(tmp, "yinelenen", 3, page)
+    converted(files)
+    exact(files)
+    head = "# Davalının temyiz itirazları 2"
+    out, _ = replaced(files, (head, head + "\n\n" + head))
+    assert "FAZLA [26]" in out, out
+
+
+def test_verify_repeated_line_of_a_table_is_not_a_double_print(tmp):
+    """Alt alta iki aynı satır iki satırdır; biri silinirse fark görünür."""
+    def page(p, pno):
+        body(p, top=100, rows=8)
+        for row in range(2):
+            put(p, 72, 235 + 14 * row, "Onanmasına karar verildi.")
+        body(p, top=290, rows=20)
+    files = draw_pdf(tmp, "ayni", 1, page)
+    _, md = converted(files)
+    exact(files)
+    line = re.search(r"Onanmasına karar verildi\.\s+Onanmasına karar verildi\.", md).group()
+    assert "EKSİK" in replaced(files, (line, "Onanmasına karar verildi."))[0]
+
+
+def test_verify_raw_line_like_a_heading(tmp):
+    """--raw-text çıktısında '# Sonuç' diye başlayan gövde satırı, sonraki "Sonuç:" başlığından silinen ':' ile karışmaz."""
+    def page(p, pno):
+        body(p, rows=5)
+        put(p, 72, 200, "# Sonuç")
+        body(p, top=240, rows=5)
+        put(p, 72, 340, "Sonuç:", 14, "hebo")
+        body(p, top=370, rows=20)
+    files = draw_pdf(tmp, "diyez", 2, page)
+    _, md = converted(files, "--raw-text", "--strip-colon")
+    assert "Sonuç:" not in md, md[:900]
+    exact(files)
 
 
 def test_verify_order_of_foreign_markdown(tmp):
@@ -1302,7 +1715,7 @@ def test_long_document_in_parallel(tmp):
     exact(files)
 
 
-def test_options(tmp):
+def test_selection_options(tmp):
     """--headings, --drop, --keep ve --dehyphenate."""
     def page(p, pno):
         put(p, 72, 50, "DERGİ ADI", 9)

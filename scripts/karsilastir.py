@@ -1,5 +1,5 @@
 """Üretilen Markdown'un, PDF'ten bağımsız çıkarılmış başvuru metniyle karakter karakter karşılaştırılması."""
-import bisect, collections, difflib, itertools, re, unicodedata
+import bisect, collections, functools, itertools, re, unicodedata
 
 BULLET_CHARS = "•▪◦■●○‣⁃∙◆◇▸►➢❖"
 LIGATURES = {0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st"}
@@ -9,13 +9,28 @@ def is_pua(ch):
     return 0xE000 <= ord(ch) <= 0xF8FF
 
 
+class Dropped(dict):
+    """clean()'in str.translate tablosu. Her karaktere belgede ilk görüldüğünde bir kez karar verilir."""
+
+    def __init__(self, ignore):
+        self.drop = set(BULLET_CHARS) | set(ignore)
+
+    def __missing__(self, code):
+        ch = chr(code)
+        gone = ch.isspace() or ch in self.drop or is_pua(ch) or unicodedata.category(ch) in ("Cf", "Cc")
+        self[code] = None if gone else code
+        return self[code]
+
+
+dropped_chars = functools.lru_cache(Dropped)
+
+
 def clean(text, ignore=""):
-    """Boşluksuz, madde imsiz, birleşik harfleri açılmış metin: iki taraf bu biçimde karşılaştırılır."""
-    text = unicodedata.normalize("NFKC", text.translate(LIGATURES)).replace("\xad", "")
-    drop = set(BULLET_CHARS) | set(ignore)
-    text = "".join(ch for ch in text if not ch.isspace() and ch not in drop and not is_pua(ch)
-                   and unicodedata.category(ch) not in ("Cf", "Cc"))
-    return re.sub(r"([._])\1{3,}", r"\1\1\1", text)      # noktalı çizginin uzunluğu motordan motora değişir
+    """Boşluksuz, madde imsiz, birleşik harfleri açılmış (NFKC) metin: iki taraf bu biçimde karşılaştırılır."""
+    text = unicodedata.normalize("NFKC", text).translate(dropped_chars(ignore))
+    if "...." in text or "____" in text:                # noktalı çizginin uzunluğu motordan motora değişir
+        text = re.sub(r"([._])\1{3,}", r"\1\1\1", text)
+    return text
 
 
 def md_plain(md, raw, foreign, kinds=""):
@@ -30,8 +45,7 @@ def md_plain(md, raw, foreign, kinds=""):
         if len(lines) == len(kinds):
             cut = {"h": r"^#{1,6} ", "l": r"^- "}
             return "\n".join(re.sub(cut[k], "", ln) if k in cut else ln for ln, k in zip(lines, kinds))
-    md = re.sub(r"(?m)^#{1,6} ", "", md)
-    md = re.sub(r"(?m)^- ", "", md)
+    md = re.sub(r"(?m)^(?:#{1,6} |- )", "", md)       # tek geçiş: "# - KARAR -" başlığının tiresi madde imi değildir
     if raw:
         return md
     if foreign:                         # başka bir aracın Markdown'u: tablo, kod ve '_' vurgusu da soyulur
@@ -48,23 +62,34 @@ def md_plain(md, raw, foreign, kinds=""):
     return re.sub(r"\\([\\*<`.)\-+#>_\[])", r"\1", md)
 
 
-def strip_dropped(text, dropped, ignore, twice=False):
-    """Bilerek atılan satırları başvuru sayfasından çıkarır; twice: bitişik aynı satırı da (üst üste iki kez basılmış).
+def restore_colons(md, colons):
+    """--strip-colon'un sildiği iki noktaları başlıklara geri koyar. colons: başlık -> her geçişinde silinen son ek."""
+    left = {text: list(ends) for text, ends in colons.items()}
+
+    def back(m):
+        ends = left.get(m.group(1))
+        return m.group() + (ends.pop(0) if ends else "")
+    return re.sub(r"(?m)^#{1,6} (.*)$", back, md) if left else md
+
+
+def strip_dropped(text, dropped, ignore):
+    """Bilerek atılan satırları başvuru sayfasından çıkarır.
 
     Dönen: (kalan satırlar, tür -> çıkarılan karakter, bulunamayanlar)."""
-    source = [ln for ln in text.split("\n") if clean(ln, ignore)]
-    lines, removed, unfound = [clean(ln, ignore) for ln in source], collections.Counter(), []
+    pairs = [(ln, t) for ln in text.split("\n") if (t := clean(ln, ignore))]
+    source, lines, removed, unfound = [ln for ln, _ in pairs], [t for _, t in pairs], collections.Counter(), []
 
     def words(line):
         return collections.Counter(w for w in (clean(w, ignore) for w in line.split()) if w)
 
     for t, d in sorted(((clean(d["t"], ignore), d) for d in dropped), key=lambda x: (x[1]["k"] != "cift", -len(x[0]))):
-        if not t or d["k"] == "cift" and (len(t) < 4 or lines.count(t) < 2 and t + t not in "".join(lines)):
+        if not t or d["k"] == "cift" and (len(t) < 4 or "".join(lines).count(t) < 2):
             continue                    # üst üste iki kez basılmış metnin kopyasını pdftotext her zaman yazmaz
         order = range(len(lines)) if d["top"] else range(len(lines) - 1, -1, -1)
-        whole, hit = "".join(lines), [i for i in order if lines[i] == t][:1]
-        if twice and hit and d["k"] != "cift":
-            hit += [i for i in (hit[0] - 1, hit[0] + 1) if 0 <= i < len(lines) and lines[i] == t]
+        whole, hit = "".join(lines), [i for i in order if lines[i] == t]
+        if d["k"] == "cift":            # kopya çoğu kez eşinin yanındadır; sayfadaki aynı sözlü başlık değil, o çıkarılır
+            hit.sort(key=lambda i: t not in lines[max(0, i - 1):i] + lines[i + 1:i + 2])
+        hit = hit[:1]
         pos = -1 if hit or len(t) < 4 else whole.find(t) if d["top"] else whole.rfind(t)
         if pos >= 0:                    # satırın içinde ya da ardışık satırlara bölünmüş
             left = len(t)
@@ -92,32 +117,41 @@ def strip_dropped(text, dropped, ignore, twice=False):
     return [ln for ln in lines if ln], removed, unfound
 
 
-def anchors(lines, b):
+@functools.lru_cache(1)
+def places(heads, b):
+    """12 harflik parçaların b'deki yerleri. Uzun metni taramak pahalıdır: compare'in soracağı her parça bir kerede aranır."""
+    at = collections.defaultdict(list)
+    for j in range(len(b) - 11):
+        if (head := b[j:j + 12]) in heads:
+            at[head].append(j)
+    return at
+
+
+def anchors(lines, b, heads=frozenset()):
     """İki tarafta da tam bir kez geçen satırlar, sıraları bozulmayacak biçimde: [(satır no, b'deki yeri)].
+    heads: b'de yerleri zaten aranmış satır başları; burada eksiği yoksa b yeniden taranmaz.
 
     Karar derlemelerinde kalıp cümleler yinelenir; hizalama ancak tek geçen satırlara güvenebilir."""
-    seen, heads, spots = collections.Counter(lines), collections.defaultdict(list), collections.defaultdict(list)
-    for i, ln in enumerate(lines):
-        if len(ln) >= 12 and seen[ln] == 1:
-            heads[ln[:12]].append(i)
-    for j in range(len(b) - 11):
-        for i in heads.get(b[j:j + 12], ()):
-            if len(spots[i]) < 2 and b.startswith(lines[i], j):
-                spots[i].append(j)
+    seen, spots = collections.Counter(lines), {}
+    lone = [(i, ln) for i, ln in enumerate(lines) if len(ln) >= 12 and seen[ln] == 1]
+    at = places(heads.union(ln[:12] for _, ln in lone), b)
+    for i, ln in lone:
+        found = [j for j in at.get(ln[:12], ()) if b.startswith(ln, j)]
+        if len(found) == 1:
+            spots[i] = found[0]
     ends, before = [], {}               # en uzun artan altdizi
-    for i in sorted(spots):
-        if len(spots[i]) == 1:
-            k = bisect.bisect_left(ends, (spots[i][0], -1))
-            before[i] = ends[k - 1][1] if k else None
-            ends[k:k + 1] = [(spots[i][0], i)]
+    for i, j in spots.items():
+        k = bisect.bisect_left(ends, (j, -1))
+        before[i] = ends[k - 1][1] if k else None
+        ends[k:k + 1] = [(j, i)]
     chain, i = [], ends[-1][1] if ends else None
     while i is not None:
-        chain.append((i, spots[i][0]))
+        chain.append((i, spots[i]))
         i = before[i]
     return chain[::-1]
 
 
-def differences(lines, b):
+def differences(lines, b, heads=frozenset()):
     """Başvuru satırları ile b arasındaki farklar: [(başvurudaki yeri, b'deki yeri, b'de olmayan, b'de fazla olan)]."""
     starts, total, out, at, end = [], 0, [], 0, 0
     for ln in lines:
@@ -126,7 +160,7 @@ def differences(lines, b):
     a = "".join(lines)
     if a == b:
         return []
-    for i, j in anchors(lines, b) + [(None, len(b))]:
+    for i, j in anchors(lines, b, heads) + [(None, len(b))]:
         start = total if i is None else starts[i]
         if j < end:
             continue                    # önceki satırla örtüşen eşleşme
@@ -180,6 +214,20 @@ def align(a, b):
     return out
 
 
+def longest_common(a, b, size):
+    """a ile b'nin size'dan uzun en uzun ortak parçası: (uzunluk, a'daki yeri, b'deki yeri), yoksa None.
+
+    Eşit uzunluktakilerden a'da, sonra b'de önce geleni verir; difflib'in find_longest_match'i ile aynı sonuçtur."""
+    least = size
+    for y in range(len(b)):
+        while y + size < len(b) and b[y:y + size + 1] in a:
+            size += 1
+    if size == least:
+        return None
+    x = min(at for y in range(len(b) - size + 1) if (at := a.find(b[y:y + size])) >= 0)
+    return size, x, b.find(a[x:x + size])
+
+
 def cancel_moved(diffs, b):
     """Aynı ya da komşu sayfada hem eksik hem fazla olan metin yitmemiş, yer değiştirmiştir.
     Dönen: [{page, at, text}]; at, metnin Markdown'da eksik olduğu yerdir.
@@ -221,11 +269,8 @@ def cancel_moved(diffs, b):
                 if e["extra"] == d["miss"]:
                     size, x, y, twin = len(d["miss"]), 0, 0, e
                     break
-                if len(d["miss"]) * len(e["extra"]) <= 1e6:
-                    m = difflib.SequenceMatcher(None, d["miss"], e["extra"], autojunk=False).find_longest_match(
-                        0, len(d["miss"]), 0, len(e["extra"]))
-                    if m.size > size:
-                        size, x, y, twin = m.size, m.a, m.b, e
+                if len(d["miss"]) * len(e["extra"]) <= 1e6 and (found := longest_common(d["miss"], e["extra"], size)):
+                    (size, x, y), twin = found, e
             if not twin or size < 4 and (d["miss"] != twin["extra"] or d["extra"] or twin["miss"]
                                          or exchanged(d, twin)):
                 break
@@ -266,20 +311,27 @@ def compare(orders, dropped_by_page, b, ignore="", dehyph=False, foreign=False):
     def times(part, text):
         return clean(text, ignore).count(clean(part, ignore) or "\0")
 
+    def still_there(lines_out, text, first):
+        """Üst üste basılmış kopyalardan (cift) yalnız başvuruda duranlar: n, metnin sayfaya kaç kez basıldığıdır.
+        pdftotext kopyayı çoğu kez kendisi siler; o zaman kalan, üstbilgiyle aynı sözlü başlık olabilir ve çıkarılmaz."""
+        out, spare = [], {}
+        for d in lines_out:
+            if d["k"] == "cift":
+                if d["t"] not in spare:
+                    printed = max(d.get("n", 0), times(d["t"], first))
+                    spare[d["t"]] = printed - times(d["t"], text)
+                spare[d["t"]] -= 1
+                if spare[d["t"]] >= 0:
+                    continue
+            out.append(d)
+        return out
+
     pages = [number for number, _ in orders[0]]
-    # Yalnız motorun gerçekten iki kez basılmış gördüğü metnin kopyası atılır; üstbilgiyle aynı başlık atılmaz
-    twins = {clean(d["t"], ignore) for lines_out in dropped_by_page.values() for d in lines_out if d["k"] == "cift"}
-    tries = []                          # sayfa -> okuma sırası -> atılanlar çıkarılmış hâller
+    tries = []                          # sayfa -> okuma sırası -> atılanlar çıkarılmış hâl
     for k, number in enumerate(pages):
-        tries.append([])
-        for order in orders:
-            # pdftotext okuma sırası kipinde kopyayı çoğu kez kendisi siler: metin orada eksik geçiyorsa silinmiştir
-            lines_out = [d for d in dropped_by_page.get(number, []) if d["k"] != "cift"
-                         or times(d["t"], order[k][1]) >= times(d["t"], orders[0][k][1])]
-            found = [strip_dropped(order[k][1], lines_out, ignore)]
-            tries[-1].append(found)
-            if any(p and p == q and clean(p, ignore) in twins for p, q in itertools.pairwise(order[k][1].split("\n"))):
-                found.append(strip_dropped(order[k][1], lines_out, ignore, twice=True))
+        lines_out = dropped_by_page.get(number, [])
+        tries.append([strip_dropped(order[k][1], still_there(lines_out, order[k][1], orders[0][k][1]), ignore)
+                      for order in orders])
 
     def joints(before, lines):
         """Satırların ve sayfaların birleştiği yerler (iki yandan 8'er karakter) okuma sırasını ele verir."""
@@ -289,12 +341,26 @@ def compare(orders, dropped_by_page, b, ignore="", dehyph=False, foreign=False):
             at += len(ln)
         return [x for x in out if len(x) == 16]
 
-    mixed = [[t for found in page for t in found] for page in tries]
-    wanted = {x for back, page in zip([[]] + mixed, mixed) for t in page for u in back or [([],)]
+    wanted = {x for back, page in zip([[]] + tries, tries) for t in page for u in back or [([],)]
               for x in joints("".join(u[0])[-8:], t[0])}
-    found = {x for x in (b[j:j + 16] for j in range(len(b))) if x in wanted}
-    seen = {x: x in found for x in wanted}
-    content = "".join("".join(page[0][0][0]) for page in tries) if len(orders) > 1 else ""      # tireleri koruyan sıra
+    heads = frozenset(x[:12] for x in itertools.chain(wanted, *(t[0] for page in tries for t in page)) if len(x) >= 12)
+    at = places(heads, b)
+    seen = {x: any(b.startswith(x, j) for j in at.get(x[:12], ())) for x in wanted}
+    # Satır sonunda harfe bitişik tire (convert yalnız onu birleştirir): boşluklar atılmadan önce aranır
+    tight = {number: {clean(ln, ignore)[-8:] for order in orders for ln in order[k][1].split("\n") if re.search(r"\w-\s*$", ln)}
+             for k, number in enumerate(pages)}
+    # tireleri koruyan sıra; onun tirelerinden (sayfası, sonu) ve harfe bitişik satır sonu tirelerinin yerleri
+    parts, spans, breaks, glued, total = [], [], collections.Counter(), set(), 0
+    for number, page in zip(pages, tries if len(orders) > 1 else ()):
+        spans.append((number, total))
+        for ln in page[0][0]:
+            parts.append(ln)
+            total += len(ln)
+            if ln[-1] == "-" and ln[-8:] in tight[number]:
+                glued.add(total - 1)
+    content = "".join(parts)
+    for (number, start), (_, end) in zip(spans, spans[1:] + [(0, total)]):
+        breaks.update((number, content[max(0, i - 6):i + 1]) for i in hyphens(content, start, end))
 
     def known(x):
         if x not in seen:               # araya neredeyse boş bir sayfa girmişse önceden aranmamış olabilir
@@ -313,68 +379,97 @@ def compare(orders, dropped_by_page, b, ignore="", dehyph=False, foreign=False):
             unfound += lost
         return texts, removed, unfound
 
-    best = measure(pages, *pick(mixed), b, content, ignore, dehyph)
+    best = measure(pages, *pick(tries), b, breaks, ignore, dehyph and tight, heads)
     if best["diffs"] and len(orders) > 1:
         # Seçim zincirlemedir: bir sayfadaki yanlış sıra sonrakileri de sürükleyebilir. Tek sıra daha iyi uyuyorsa odur.
-        best = min([best] + [measure(pages, *pick([page[n] for page in tries]), b, content, ignore, dehyph)
+        best = min([best] + [measure(pages, *pick([page[n:n + 1] for page in tries]), b, breaks, ignore, dehyph and tight, heads)
                              for n in range(len(orders))], key=lambda r: (r["loss"], sum(len(m["text"]) for m in r["moved"])))
     if len(orders) > 1 and not foreign:      # başka araçlar heceleme tiresini kendileri birleştirir
-        lost_hyphens(best, pages, [page[0][0][0] for page in tries], b, content, dehyph)
+        lost_hyphens(best, pages, [page[0][0] for page in tries], b, content, glued if dehyph else ())
     return best
 
 
-def lost_hyphens(result, pages, texts, b, content, dehyph):
-    """Okuma sırası kipi satır sonu tiresini siler; tire Markdown'da da yoksa fark görünmezdi. Tireyi koruyan sıradan aranır."""
-    at, known = 0, {d["at"] for d in result["diffs"] if "-" in d["miss"]}
-    for page, lines in zip(pages, texts):
-        for ln in lines:
-            at += len(ln)
-            left, right = content[max(0, at - 9):at - 1], content[at:at + 8]
-            if ln[-1] != "-" or len(left + right) < 16 or left + "-" + right in b or dehyph and right[0].islower():
-                continue
-            if b.count(left + right) > content.count(left + right):
-                place = b.find(left + right) + 8
-                if place not in known:
-                    known.add(place)
-                    result["diffs"].append({"page": page, "at": place, "miss": "-", "extra": "", "shown": ("-", "")})
-                    result["loss"] += 1
+def hyphens(text, start=0, end=None):
+    return [m.start() for m in re.compile("-").finditer(text, start, len(text) if end is None else end)]
 
 
-def measure(pages, texts, removed, unfound, b, content, ignore, dehyph):
-    """Sayfa sayfa seçilmiş başvuru satırları (texts) ile Markdown (b) arasındaki farkların dökümü: compare'in sonucu."""
+def lost_hyphens(result, pages, texts, b, content, glued):
+    """Okuma sırası kipi satır sonu tiresini siler; tire Markdown'da da yoksa fark görünmezdi. Tireyi koruyan sıradan aranır:
+    aynı çevre (iki yandan 8'er karakter) belgede yinelenebildiği için geçiş sayıları karşılaştırılır.
+
+    glued: --dehyphenate ile convert'in birleştirebileceği tirelerin content'teki yerleri."""
+    def around(text):
+        spots = collections.defaultdict(list)
+        for i in hyphens(text):
+            spots[text[max(0, i - 8):i], text[i + 1:i + 9]].append(i)
+        return spots
+
+    here, known = around(b), {d["at"] for d in result["diffs"] if "-" in d["miss"]}
+    ends = list(itertools.accumulate(sum(map(len, lines)) for lines in texts))
+    for (left, right), spots in around(content).items():
+        joined = {i for i in spots if i in glued and right[:1].islower()}
+        gone = len(spots) - len(joined) - len(here.get((left, right), ()))
+        if gone <= 0 or not right or any(p in glued for i in spots for p in range(i - 8, i + 9) if p != i):
+            continue                    # çevresinde birleştirilmiş başka tire varsa karşılaştırılamaz
+        bare = [[m.start() + len(left) for m in re.finditer(re.escape(left + right), text)] for text in (content, b)]
+        gone = min(gone, len(bare[1]) - len(bare[0]))
+        ref, md = (sorted([(i, True) for i in kept] + [(i, False) for i in lost])
+                   for kept, lost in ((spots, bare[0]), (here.get((left, right), ()), bare[1])))
+        if len(ref) == len(md):         # geçişler sırayla eşlenir: hangi sayfadakinin yittiği anlaşılır
+            pairs = [(i, j) for (i, x), (j, y) in zip(ref, md) if x and not y and i not in joined]
+        else:
+            pairs = [(spots[0], j) for j in bare[1]]
+        for i, j in sorted(pairs, key=lambda p: p[1] not in known)[:max(0, gone)]:
+            if j not in known:
+                page = pages[bisect.bisect_right(ends, i)]
+                result["diffs"].append({"page": page, "at": j, "miss": "-", "extra": "", "shown": ("-", "")})
+                result["loss"] += 1
+
+
+def measure(pages, texts, removed, unfound, b, breaks, ignore, tight, heads):
+    """Sayfa sayfa seçilmiş başvuru satırları (texts) ile Markdown (b) arasındaki farkların dökümü: compare'in sonucu.
+
+    tight: --dehyphenate'te sayfa -> harfe bitişik tireyle biten satırların sonu; heads: bkz. anchors."""
     dots = ""
     for lines in texts:                 # clean() noktalı çizgiyi kısaltır; satır sonunda bölünmüş olanı da kısaltılır
         for k, ln in enumerate(lines):
-            cut = len(dots) + len(ln) - len(ln.lstrip(dots[-1:] or ".")) - 3
-            if dots and ln[0] == dots[-1] and cut > 0:
+            if dots and ln[0] == dots[-1] and (cut := len(dots) + len(ln) - len(ln.lstrip(dots[-1])) - 3) > 0:
                 lines[k] = ln[cut:]
-            dots = re.search(r"([._])\1*$|$", lines[k] or dots).group()
+            tail = lines[k] or dots
+            dots = re.search(r"([._])\1*$", tail).group() if tail.endswith((".", "_")) else ""
         lines[:] = [ln for ln in lines if ln]
-    starts, ends, total = [], set(), 0
-    for lines in texts:
+    starts, ends, total, tail, breaks = [], set(), 0, "", breaks.copy()
+    for number, lines in zip(pages, texts):
         starts.append(total)
         for ln in lines:
             total += len(ln)
-            ends.add(total)
-    diffs, joined, hyphens, left = [], 0, 0, collections.defaultdict(list)
+            if tight and ln[-8:] in tight[number]:
+                ends.add(total)
+        text = tail + "".join(lines)    # bu sırada duran tire silinmiş sayılıp başka yerdekini hoş göstermesin
+        breaks.subtract((number, text[max(0, i - 6):i + 1]) for i in hyphens(text, len(tail)))
+        tail = text[-6:]
+    diffs, joined, deleted, left = [], 0, 0, collections.defaultdict(list)
     for d in unfound:
         left[d["p"]].append(clean(d["t"], ignore))
-    for i, j, miss, extra in differences([ln for lines in texts for ln in lines], b):
+    for i, j, miss, extra in differences([ln for lines in texts for ln in lines], b, heads):
         page = pages[max(0, bisect.bisect_right(starts, i) - 1)]
-        if dehyph and miss == "-" and not extra and i + 1 in ends and b[j - 1:j].isalnum() and b[j:j + 1].islower():
-            joined += 1                 # convert yalnız satır sonunda, küçük harften önce birleştirir
-            continue
-        if extra == "-" and not miss and j >= 6 and b[j - 6:j + 1] in content:
-            hyphens += 1                # pdftotext okuma sırası kipinde satır sonu tiresini siler
-            continue
         for t in sorted(left[page], key=len, reverse=True):
             if t in miss:               # atılan satır başvuruda gövdenin arasındaymış
                 miss = miss.replace(t, "", 1)
                 left[page].remove(t)
                 unfound = [d for d in unfound if d["p"] != page or clean(d["t"], ignore) != t]
+        if miss == "-" and not extra and i + 1 in ends and b[j - 1:j].isalnum() and b[j:j + 1].islower():
+            joined += 1                 # convert yalnız satır sonunda, küçük harften önce birleştirir
+            continue
+        if extra == "-" and not miss:   # pdftotext okuma sırası kipinde satır sonu tiresini siler; her satır sonu bir kez sayılır
+            end = next((k for p in (page, page - 1, page + 1) if breaks[k := (p, b[max(0, j - 6):j + 1])] > 0), None)
+            if end:
+                breaks[end] -= 1
+                deleted += 1
+                continue
         if miss or extra:
             diffs.append({"page": page, "at": j, "miss": miss, "extra": extra})
     moved = cancel_moved(diffs, b)
     diffs = [d for d in diffs if d["miss"] or d["extra"]]
     return {"a": total, "diffs": diffs, "moved": moved, "loss": sum(len(d["miss"]) + len(d["extra"]) for d in diffs),
-            "joined": joined, "hyphens": hyphens, "removed": removed, "unfound": unfound}
+            "joined": joined, "hyphens": deleted, "removed": removed, "unfound": unfound}
