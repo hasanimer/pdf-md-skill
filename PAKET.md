@@ -28,17 +28,17 @@ with Document("belge.pdf") as doc:
 
 ## Başvuru
 
-`Document(yol)` — belgeyi açar. Açılamayan dosyada `PdfError` yükseltir; `reason` değeri `"password"` ya da `"broken"` olur. Kullanım bitince `close()` ile ya da `with` bloğuyla kapatılır.
+`Document(yol)` — belgeyi açar. PDF olarak açılamayan dosyada `PdfError` yükseltir; `reason` değeri `"password"` ya da `"broken"` olur. Dosya yoksa `FileNotFoundError` yükselir. Kullanım bitince `close()` ile ya da `with` bloğuyla kapatılır.
 
 | | |
 |---|---|
 | `len(doc)` | sayfa sayısı |
-| `doc.page(n, grids=False)` | `n`. sayfa (1'den başlar); `grids=True` çizgili tabloları da sayar |
+| `doc.page(n, grids=False)` | `n`. sayfa (1'den başlar); `grids=True` çizgili tabloları da sayar. Olmayan sayfada `IndexError` yükselir |
 | `doc.pages(first=1, last=None, grids=False)` | sayfalar, sırayla |
 | `doc.toc()` | yer imleri: `[(düzey, başlık, sayfa)]` |
 | `doc.metadata` | belge bilgileri (`title`, `author`, `producer` …) |
 | `doc.truncated` | dosyanın sonu eksik mi (yarım inmiş olabilir) |
-| `doc.is_blank(n)` | sayfada, kenar kuşakları dışında, görünen bir şey yok mu |
+| `doc.is_blank(n, margin=0.12)` | sayfanın üstteki ve alttaki %12'lik kuşağı dışında görünen bir şey yok mu; gövdenin ilk satırları da bu kuşağa düşebilir |
 | `doc.save_visible(yol)` | kesilmiş sayfaları görünen alana indirilmiş kopya; kesilmiş sayfa yoksa yazmaz, `False` döner |
 
 `Page` alanları:
@@ -48,10 +48,10 @@ with Document("belge.pdf") as doc:
 | `number`, `width`, `height` | sayfa numarası ve punto cinsinden boyutu |
 | `pieces` | aynı taban çizgisinde kesintisiz duran metin parçaları |
 | `rotated` | yatay olmayan metinler |
-| `images` | `[(sayfanın kapladığı oranı, kimliği)]`; aynı görsel her sayfada aynı kimliği taşır |
+| `images` | `[(sayfanın kapladığı oranı, kimliği)]`; aynı görsel her sayfada aynı kimliği taşır, farklı iki görsel de ender olarak aynı kimlikte olabilir |
 | `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
-| `grids` | çizgili tablo sayısı |
-| `broken` | sayfa bozuk olduğu için okunamadı; öbür alanlar boştur |
+| `grids` | çizgili tablo sayısı; `grids=True` istenmediyse 0 |
+| `broken` | sayfa bozuk olduğu için okunamadı; metin ve görsel alanları boştur, boyutu A4 varsayılır |
 
 Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` taşır; her span `text`, `size`, `font`, `bold` ve `ital`. Koordinatlar punto cinsindendir, başlangıç noktası sayfanın göründüğü yöndeki sol üst köşesidir. Parçalar dosyadaki çizim sırasındadır.
 
@@ -67,8 +67,9 @@ Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` ta
 
 Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFium parses the file; `pdfmotor` groups characters into line pieces with font size, bold and italic, and restores characters PDFium silently drops, such as Turkish `İ`, `ş` and `ğ` in fonts that are not embedded. It also reads filled form fields and on-page notes, tells line-end hyphens from soft hyphens, and reports invisible OCR layers, rotated text, images and ruled tables.
 
-- `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`.
+- `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
+- Pass `grids=True` to either method to count ruled tables in `page.grids`; otherwise it is 0.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
 - No OCR, no reading order, columns, paragraphs or table cells, no password-protected files.
 - PDFium is not thread-safe. Calls through `pdfmotor` are serialised; use processes for speed.

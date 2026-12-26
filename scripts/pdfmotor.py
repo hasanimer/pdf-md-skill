@@ -9,7 +9,7 @@ PDFium'un atladığı ya da değiştirdiği harfleri geri getirmek bu modülün 
 
 Koordinatlar punto cinsindendir; başlangıç noktası, sayfanın göründüğü yöndeki sol üst köşesidir.
 """
-import collections, ctypes, functools, io, math, os, re, threading
+import atexit, collections, ctypes, functools, io, math, os, re, threading
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
@@ -39,7 +39,7 @@ class Page:
     Her parça {"x0","y0","x1","y1","base","size","spans"}; her span {"text","size","font","bold","ital"}.
     rotated: yatay olmayan metinler. images: [(sayfanın kapladığı oranı, kimliği)]; aynı görsel her sayfada aynı
     kimliği taşır. hidden: görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı). grids: çizgili
-    tablo sayısı. broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur.
+    tablo sayısı. broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur, boyutu A4 varsayılır.
     """
     __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids", "broken")
 
@@ -60,6 +60,8 @@ def _address(ptr):
 
 
 _LOCK = threading.RLock()       # PDFium aynı anda tek iş parçacığında çalışabilir; ayrı süreçler birbirini beklemez
+if hasattr(os, "register_at_fork"):     # başka iş parçacığı kilidi tutarken çatallanan süreç onu hiç alamazdı
+    os.register_at_fork(before=_LOCK.acquire, after_in_parent=_LOCK.release, after_in_child=_LOCK.release)
 
 
 def _guarded(method):
@@ -74,24 +76,26 @@ def _guarded(method):
 
 
 class Document:
-    """Yolu verilen PDF. Açılamazsa PdfError yükseltir. Sayfa numaraları 1'den başlar.
+    """Yolu verilen PDF. Dosya PDF olarak açılamazsa PdfError yükseltir. Sayfa numaraları 1'den başlar.
 
     truncated: dosyanın sonu eksik (yarım inmiş olabilir)."""
 
     def __init__(self, path):
         with _LOCK:
-            self._load_file(path)
+            self._load_file(os.path.abspath(os.path.expanduser(path)))
 
     def _load_file(self, path):
         try:
             self._pdf = pdfium.PdfDocument(path)
         except pdfium.PdfiumError as exc:
             raise PdfError("password" if "password" in str(exc).lower() else "broken", str(exc)) from exc
+        atexit.unregister(_LOCK.acquire)        # çıkışta pypdfium2'nin temizliğinden önce: süren okuma biter,
+        atexit.register(_LOCK.acquire)          # arka plandaki iş parçacığı yenisine başlayamaz
         # Form ortamı yalnız alanın değerini okumak içindir. Sayfa onunla açılırsa PDFium, NeedAppearances işaretli
         # belgede alanın hazır görünümünü yeniden çizer ve yazı tipinde bulamadığı "İ", "ğ", "ı" harflerini siler.
         self._pdf.init_forms()
         self._form, self._values = self._pdf.formenv, {}
-        self._fonts, self._redraw = {}, None
+        self._fonts, self._redraw, self._path = {}, None, path
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 2048))
             self.truncated = b"%%EOF" not in f.read()       # PDFium yarım inmiş dosyayı da sessizce onarır
@@ -110,10 +114,14 @@ class Document:
         with _LOCK:
             self._pdf.close()
 
+    def __del__(self):
+        if hasattr(self, "_pdf"):       # kapatılmadan bırakılan belge de sırasını bekler
+            self.close()
+
     @property
     @_guarded
     def metadata(self):
-        return {k.lower(): v for k, v in self._pdf.get_metadata_dict().items()}
+        return {key.lower(): _string(c.FPDF_GetMetaText, self._pdf.raw, key.encode()) for key in self._pdf.METADATA_KEYS}
 
     @_guarded
     def toc(self):
@@ -123,12 +131,12 @@ class Document:
             dest = mark.get_dest()
             index = dest.get_index() if dest else None
             if index is not None:
-                out.append((mark.level + 1, mark.get_title().strip(), index + 1))
+                out.append((mark.level + 1, _string(c.FPDFBookmark_GetTitle, mark.raw).strip(), index + 1))
         return out
 
     def pages(self, first=1, last=None, grids=False):
         """first ile last arasındaki sayfalar (ikisi de dahil), sırayla."""
-        for number in range(first, (last or len(self)) + 1):
+        for number in range(first, (len(self) if last is None else last) + 1):
             yield self.page(number, grids)
 
     @_guarded
@@ -146,10 +154,10 @@ class Document:
             view = _View(page)
             out.width, out.height = view.width, view.height
             leaves = list(_leaves(page.raw, c.FPDFPage_CountObjects, c.FPDFPage_GetObject))
-            out.images = [_image(o, view) for o, kind in leaves if kind == c.FPDF_PAGEOBJ_IMAGE]
+            out.images = [_image(o, view, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_IMAGE]
             if grids:
-                out.grids = _count_grids(view, [o for o, kind in leaves if kind == c.FPDF_PAGEOBJ_PATH])
-            texts = [o for o, kind in leaves if kind == c.FPDF_PAGEOBJ_TEXT]
+                out.grids = _count_grids(view, [(o, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_PATH])
+            texts = [o for o, kind, _ in leaves if kind == c.FPDF_PAGEOBJ_TEXT]
             unseen = {_address(o) for o in texts if c.FPDFTextObj_GetTextRenderMode(o) == c.FPDF_TEXTRENDERMODE_INVISIBLE}
             chars = self._chars(page, texts) + self._values[number]
             out.hidden = sum(ch[5] in unseen for ch in chars) / max(1, len(chars))
@@ -224,18 +232,12 @@ class Document:
 
     def _value(self, note, i, turn):
         """Görünümü kaydedilmemiş ya da eskimiş metin ve seçim alanının değeri, _read'in verdiği harfler biçiminde."""
-        def string(get, *args):
-            size = get(*args, None, 0)
-            buf = ctypes.create_string_buffer(size + 2)
-            get(*args, ctypes.cast(buf, ctypes.POINTER(c.FPDF_WCHAR)), size)
-            return buf.raw[:max(0, size - 2)].decode("utf-16-le", "replace")
-
         form, unseen = self._form, c.FPDF_ANNOT_FLAG_HIDDEN | c.FPDF_ANNOT_FLAG_NOVIEW
         if c.FPDFAnnot_GetSubtype(note) != c.FPDF_ANNOT_WIDGET or c.FPDFAnnot_GetFlags(note) & unseen \
                 or c.FPDFAnnot_GetFormFieldType(form, note) not in TEXT_FIELDS \
                 or c.FPDFAnnot_GetFormFieldFlags(form, note) & 1 << 13:
             return []
-        drawn = re.search(r"T[jJ]\b|[)>]\s*['\"]|/\S+\s+Do\b", string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL))
+        drawn = re.search(r"T[jJ]\b|[)>]\s*['\"]|/\S+\s+Do\b", _string(c.FPDFAnnot_GetAP, note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL))
         if drawn and not self._stale():
             return []
         rect = c.FS_RECTF()
@@ -244,14 +246,14 @@ class Document:
         if min(x1 - x0, y1 - y0) < 1:
             return []                   # sıfır boyutlu alan sayfada görünmez
         wide, high = (y1 - y0, x1 - x0) if turn % 2 else (x1 - x0, y1 - y0)
-        points = re.search(r"(\d*\.?\d+|\d+\.)\s+Tf\b", string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
+        points = re.search(r"(\d*\.?\d+|\d+\.)\s+Tf\b", _string(c.FPDFAnnot_GetStringValue, note, b"DA"))   # GetFontSize bu sayfada 0 verir
         points = float(points[1]) if points else 0
         # V seçeneğin kodudur ("34"); görünen, adıdır. Liste kutusunda seçili olanla birlikte kutuya sığanlar görünür.
         listed = c.FPDFAnnot_GetFormFieldType(form, note) == c.FPDF_FORMFIELD_LISTBOX
         options = [k for k in range(c.FPDFAnnot_GetOptionCount(form, note))
                    if c.FPDFAnnot_IsOptionSelected(form, note, k) or listed and (k + 1) * (points or 10) <= high]
-        rows = [string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, k, *to)) for k in options] \
-            or string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines()
+        rows = [_string(lambda *to: c.FPDFAnnot_GetOptionLabel(form, note, k, *to)) for k in options] \
+            or _string(c.FPDFAnnot_GetFormFieldValue, form, note).splitlines()
         rows = [row for row in rows if row.strip()]
         if rows and drawn:
             c.FPDFAnnot_SetAP(note, c.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None)
@@ -271,33 +273,38 @@ class Document:
 
     @_guarded
     def is_blank(self, number, margin=0.12):
-        """Sayfanın üst ve alt kenar kuşağı dışında görünen bir şey yok mu?"""
+        """Sayfanın üst ve alt kenar kuşağı dışında görünen bir şey yok mu? Okunamayan sayfaya boş denmez."""
         try:
-            page = self._open(number)
+            page = self._load(number)       # dolu form alanı ancak içeriğe katılınca çizilir
         except pdfium.PdfiumError:
-            return True
+            return False
+        view = _View(page)
+        fields = [view.point(ch[1], ch[2])[1] / view.height for ch in self._values[number]]      # görünümsüz alanlar
         bitmap = page.render(scale=0.5, grayscale=True)
         cut = int(bitmap.height * margin)
         rows = bytes(bitmap.buffer)[cut * bitmap.stride:(bitmap.height - cut) * bitmap.stride]
         inked = {b for i in range(0, len(rows), bitmap.stride) for b in set(rows[i:i + bitmap.width])}
         page.close()
-        return len(inked) <= 1
+        return len(inked) <= 1 and not any(margin < y < 1 - margin for y in fields)
 
     @_guarded
     def save_visible(self, path):
         """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner."""
-        cropped = False
-        for number in range(1, len(self._pdf) + 1):
-            try:
-                page = self._open(number)
-            except pdfium.PdfiumError:
-                continue
-            box = page.get_bbox()
-            if any(abs(a - b) > 0.5 for a, b in zip(box, page.get_mediabox())):
-                page.set_mediabox(*box)
-                cropped = True
-        if cropped:
-            self._pdf.save(path)
+        cropped, copy = False, pdfium.PdfDocument(self._path)       # okunan sayfalar bellekte değişmiştir
+        try:
+            for index in range(len(copy)):
+                try:
+                    page = copy[index]
+                except pdfium.PdfiumError:
+                    continue
+                box = page.get_bbox()
+                if any(abs(a - b) > 0.5 for a, b in zip(box, page.get_mediabox())):
+                    page.set_mediabox(*box)
+                    cropped = True
+            if cropped:
+                copy.save(path)
+        finally:
+            copy.close()
         return cropped
 
     def _font(self, obj):
@@ -449,14 +456,26 @@ class _View:
         return ((dx, -dy), (dy, dx), (-dx, dy), (-dy, -dx))[self.turn]
 
 
-def _leaves(container, count, get):
+def _string(get, *args):
+    """PDFium'un UTF-16 metin veren işlevini okur; yarım kalmış harf hataya yol açmaz."""
+    size = get(*args, None, 0)
+    buf = ctypes.create_string_buffer(size + 2)
+    get(*args, ctypes.cast(buf, ctypes.POINTER(c.FPDF_WCHAR)), size)
+    return buf.raw[:max(0, size - 2)].decode("utf-16-le", "replace")
+
+
+def _leaves(container, count, get, form=pdfium.PdfMatrix()):
+    """Sayfadaki nesneler, içine alınmış (form) nesnelerin içindekilerle: (nesne, türü, sayfaya taşıyan matris)."""
     for i in range(count(container)):
         obj = get(container, i)
         kind = c.FPDFPageObj_GetType(obj)
         if kind == c.FPDF_PAGEOBJ_FORM:
-            yield from _leaves(obj, c.FPDFFormObj_CountObjects, c.FPDFFormObj_GetObject)
+            m = c.FS_MATRIX()
+            c.FPDFPageObj_GetMatrix(obj, m)
+            yield from _leaves(obj, c.FPDFFormObj_CountObjects, c.FPDFFormObj_GetObject,
+                               pdfium.PdfMatrix.from_raw(m).multiply(form))
         else:
-            yield obj, kind
+            yield obj, kind, form
 
 
 def _labels(obj):
@@ -467,10 +486,11 @@ def _labels(obj):
             and c.FPDFPageObjMark_GetParamStringValue(m, b"ActualText", None, 0, size) and size.value > 2}
 
 
-def _image(obj, view):
+def _image(obj, view, form):
     box = [ctypes.c_float() for _ in range(4)]
     c.FPDFPageObj_GetBounds(obj, *box)
-    (ax, ay), (bx, by) = view.point(box[0].value, box[1].value), view.point(box[2].value, box[3].value)
+    left, bottom, right, top = form.on_rect(*(v.value for v in box))
+    (ax, ay), (bx, by) = view.point(left, bottom), view.point(right, top)
     wide = min(max(ax, bx), view.width) - max(min(ax, bx), 0)
     high = min(max(ay, by), view.height) - max(min(ay, by), 0)
     w, h = ctypes.c_uint(), ctypes.c_uint()
@@ -557,7 +577,7 @@ def _assemble(chars, view, cuts=()):
 def _count_grids(view, paths):
     """Çizgili tablo sayısı: en az üç yatay ve üç dikey çizginin kesiştiği öbekler."""
     lines = []          # (yatay mı, sabit koordinat, baş, son)
-    for obj in paths:
+    for obj, form in paths:
         m = c.FS_MATRIX()
         c.FPDFPageObj_GetMatrix(obj, m)
         prev = start = None
@@ -565,7 +585,7 @@ def _count_grids(view, paths):
             seg = c.FPDFPath_GetPathSegment(obj, i)
             x, y = ctypes.c_float(), ctypes.c_float()
             c.FPDFPathSegment_GetPoint(seg, x, y)
-            point = view.point(m.a * x.value + m.c * y.value + m.e, m.b * x.value + m.d * y.value + m.f)
+            point = view.point(*form.on_point(m.a * x.value + m.c * y.value + m.e, m.b * x.value + m.d * y.value + m.f))
             kind = c.FPDFPathSegment_GetType(seg)
             if kind == c.FPDF_SEGMENT_MOVETO:
                 start = point

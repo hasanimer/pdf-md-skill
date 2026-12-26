@@ -1,5 +1,6 @@
 # pdfmotor paketini derler ve kurulmuş haliyle üç işletim sisteminde dener.
-# "pdfmotor-v0.1.0" gibi bir etiket gönderilirse, denemeler geçince PyPI'a yükler. Etiket __version__ ile aynı olmalıdır.
+# main'deki bir commit'e "pdfmotor-v0.1.0" gibi bir etiket gönderilirse, denemeler geçince PyPI'a yükler. Etiket
+# __version__ ile aynı olmalıdır.
 # PyPI'daki yayıncı ayarı: proje pdfmotor, sahip hasanimer, depo pdf-md-skill, iş akışı paket.yml, ortam pypi.
 name: paket
 on:
@@ -23,12 +24,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
       - name: Etiket sürümle aynı mı
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "pdfmotor-v$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' scripts/pdfmotor.py)"
+      - name: Etiketlenen sürüm main'de mi
+        if: github.ref_type == 'tag'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - run: uv build --no-sources
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

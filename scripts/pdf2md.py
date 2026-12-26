@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pypdfium2>=5,<6"]
+# dependencies = ["pypdfium2>=5,!=5.5.0,<6"]
 # ///
 """Metin katmanlı, tek sütunlu PDF'leri yapısal Markdown'a çevirir.
 
@@ -1112,6 +1112,8 @@ def cmd_convert(args):
     mode = pick_para_mode(geo) if args.para_mode == "auto" else args.para_mode
     opts = {"raw": args.raw_text, "strip_colon": args.strip_colon, "dehyphenate": args.dehyphenate}
     blocks = build_blocks(st["lines"], st["hmap"], st["body"], geo, mode, opts)
+    if not blocks and st["broken"]:
+        die(f"metin bulunamadı: s. {page_list(st['broken'])} bozuk, okunamadı; belgenin sağlam bir kopyasını bul")
     if not blocks:
         die("metin bulunamadı: PDF taranmış olabilir (probe ile kontrol et).")
     if os.path.exists(args.outdir) and not os.path.isdir(args.outdir):
@@ -1182,6 +1184,15 @@ def cmd_convert(args):
 
 # ---------------------------------------------------------------- verify
 
+def pdftotext(pdf, first, last, mode):
+    """(sayfa metinleri, bozuk olduğu için atlanan sayfalar)."""
+    res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-f", str(first), "-l", str(last), *mode, pdf, "-"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if res.returncode != 0:
+        die(f"pdftotext başarısız (dosya hasarlı olabilir, yeniden indir): {res.stderr.strip()[:200]}")
+    return res.stdout.split("\f")[:-1], [int(n) for n in re.findall(r"Kid object \(page (\d+)\)", res.stderr)]
+
+
 def reference_pages(pdf, first, last):
     """Başvuru metni: ([[(sayfa, metin)] — içerik sırası, okuma sırası], motorun adı ya da None)."""
     numbers = range(first, last + 1)
@@ -1198,15 +1209,12 @@ def reference_pages(pdf, first, last):
         visible = os.path.join(tmp, "gorunen.pdf")
         source = visible if doc.save_visible(visible) else pdf
         for mode in (["-raw"], []):
-            res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-f", str(first), "-l", str(last), *mode, source, "-"],
-                                 capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if res.returncode != 0:
-                die(f"pdftotext başarısız (dosya hasarlı olabilir, yeniden indir): {res.stderr.strip()[:200]}")
-            texts = res.stdout.split("\f")[:-1]
-            if len(texts) < len(numbers):       # pdftotext bozuk sayfayı atlar; sonrakilerin numarası kaymasın
-                for i, number in enumerate(numbers):
-                    if doc.page(number).broken:
-                        texts.insert(i, "")
+            texts, skipped = pdftotext(source, first, last, mode)
+            if skipped:         # -f ile -l atlanan sayfayı saymaz, numaralar kayar: hepsi okunur, atlananın yeri açılır
+                texts, skipped = pdftotext(source, 1, len(doc), mode)
+                for i, number in enumerate(skipped):
+                    texts.insert(number - 1 + i, "")
+                texts = texts[first - 1:last]
             orders.append(list(zip(numbers, texts + [""] * len(numbers))))
     return orders, "pdftotext"
 

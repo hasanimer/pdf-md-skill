@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pymupdf>=1.24.3,<2", "pypdfium2>=5,<6"]
+# dependencies = ["pymupdf>=1.24.3,<2", "pypdfium2>=5,!=5.5.0,<6"]
 # ///
 """pdf2md.py için uçtan uca testler. Örnek PDF'leri kendisi üretir.
 
@@ -535,6 +535,11 @@ def test_broken_page(tmp):
     shutil.copy(md, os.path.join(tmp, "baska.md"))                              # raporu olmayan Markdown
     res = run("verify", os.path.join(tmp, "baska.md"), pdf)
     assert "s. 2 yalnız görsel ya da bozuk" in res and "TAM EŞLEŞME" not in res, res
+    for option, number, verdict in (("--end-page", "3", "KABUL EDİLEBİLİR"), ("--start-page", "2", "KABUL EDİLEBİLİR"),
+                                    ("--start-page", "3", EXACT)):              # pdftotext'in sayfa sayısı kayar
+        converted(files, option, number)
+        exact(files, verdict)
+    assert "s. 2 bozuk" in run("convert", pdf, out, "--start-page", "2", "--end-page", "2", ok=False)
 
 
 def test_list_after_the_contents(tmp):

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pymupdf>=1.24.3,<2", "pypdfium2>=5,<6"]
+# dependencies = ["pymupdf>=1.24.3,<2", "pypdfium2>=5,!=5.5.0,<6"]
 # ///
 """Metin çıkarma motorunun (pdfmotor) ve karşılaştırmanın (karsilastir) testleri.
 
@@ -464,7 +464,7 @@ def test_document_as_a_library(tmp):
                     raise AssertionError(method(number))
                 except IndexError as exc:
                     assert "12 sayfa" in str(exc), exc
-        assert [page.number for page in doc.pages(11)] == [11, 12]
+        assert [page.number for page in doc.pages(11)] == [11, 12] and not list(doc.pages(1, 0))
     doc.close()                         # ikinci kez kapatmak zararsızdır
     for use in (lambda: doc.page(1), lambda: len(doc), lambda: doc.metadata, doc.toc):
         try:
@@ -473,18 +473,70 @@ def test_document_as_a_library(tmp):
             assert "kapatılmış" in str(exc), exc
 
 
+def test_document_is_not_changed_by_reading(tmp):
+    """Okumak belgeyi yalnız bellekte değiştirir: is_blank ve save_visible okumadan önce de sonra da aynı yanıtı verir."""
+    def field(page, y):
+        w = pymupdf.Widget()
+        w.field_type, w.field_name, w.field_value = pymupdf.PDF_WIDGET_TYPE_TEXT, "ad", "Ayse"
+        w.rect = pymupdf.Rect(150, y, 400, y + 30)
+        page.add_widget(w)
+        page.set_cropbox(pymupdf.Rect(0, 0, 595, 800))
+    for y, drawn_ap, blank in ((400, True, False), (400, False, False), (30, True, True), (30, False, True)):
+        path = drawn(tmp, lambda page: field(page, y), finish=lambda doc: drawn_ap or doc.xref_set_key(
+            next(doc[0].widgets()).xref, "AP", "null"))
+        with pdfmotor.Document(path) as doc:
+            for _ in range(2):
+                copy = os.path.join(tmp, "gorunen.pdf")
+                assert doc.is_blank(1) == blank and doc.save_visible(copy), (y, drawn_ap)
+                with pymupdf.open(copy) as new:
+                    assert [w.field_value for w in new[0].widgets()] == ["Ayse"] and new[0].mediabox.height == 800
+                os.remove(copy)
+                assert texts(doc.page(1)) == ["Ayse"]
+
+
+def test_images_and_tables_inside_a_form_object(tmp):
+    """Küçültülerek yerleştirilmiş sayfanın görseli ve tabloları, sayfada göründükleri boyda ve yerdedir."""
+    inner = pymupdf.open()
+    page = inner.new_page(width=595, height=842)
+    page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 59, 84)), keep_proportion=False)
+    for i in range(4):
+        page.draw_line((100, 100 + 40 * i), (400, 100 + 40 * i))
+        page.draw_line((100 + 100 * i, 100), (100 + 100 * i, 220))
+
+    def four(page):
+        for x, y in ((0, 0), (300, 0), (0, 421), (300, 421)):
+            page.show_pdf_page(pymupdf.Rect(x, y, x + 297.5, y + 421), inner, 0)
+    page = first_page(drawn(tmp, four), grids=True)
+    assert page.grids == 4 and [round(share, 2) for share, _ in page.images] == [0.25] * 4, (page.grids, page.images)
+
+
+def test_cut_off_letter_in_the_title(tmp):
+    """Başlık ya da yer imi bir emojinin ortasında kesilmişse öbür bilgiler yine okunur."""
+    def finish(doc):
+        doc.set_metadata({"title": "x", "author": "Ayşe"})
+        doc.set_toc([[1, "Bölüm", 1]])
+        doc.xref_set_key(int(doc.xref_get_key(-1, "Info")[1].split()[0]), "Title", "<FEFF0042D83D>")
+        doc.xref_set_key(doc.get_outline_xrefs()[0], "Title", "<FEFF0041D83D>")
+    with pdfmotor.Document(drawn(tmp, lambda page: page.insert_text((72, 100), "metin"), finish=finish)) as doc:
+        assert doc.metadata["title"] == "B\ufffd" and doc.metadata["author"] == "Ayşe", doc.metadata
+        assert doc.toc() == [(1, "A\ufffd", 1)], doc.toc()
+
+
 THREADS = """
 import sys, threading, time
 sys.path[:0] = [sys.argv[2]]
 import pdfmotor
 got, inside, peak, assemble = [], [], [], pdfmotor._assemble
-def slow(*args):                        # bu sırada başka iş parçacığı girebiliyor mu?
-    inside.append(1)
-    time.sleep(0.002)
-    peak.append(len(inside))
-    inside.pop()
-    return assemble(*args)
-pdfmotor._assemble = slow
+raw, close = pdfmotor.c, pdfmotor.c.FPDF_CloseDocument
+def slow(call):                         # bu sırada başka iş parçacığı girebiliyor mu?
+    def wrapped(*args):
+        inside.append(1)
+        time.sleep(0.002)
+        peak.append(len(inside))
+        inside.pop()
+        return call(*args)
+    return wrapped
+pdfmotor._assemble, raw.FPDF_CloseDocument = slow(assemble), slow(close)
 def read(closed):
     for _ in range(6):
         doc = pdfmotor.Document(sys.argv[1])
@@ -509,6 +561,33 @@ def test_threads_take_turns(tmp):
     assert res.stdout.split() == ["36", "1", "True", "1"], (res.returncode, res.stdout, res.stderr[-500:])
 
 
+FORK = """
+import os, sys, threading
+sys.path[:0] = [sys.argv[2]]
+import pdfmotor
+held, done = threading.Event(), threading.Event()
+def hold():
+    with pdfmotor._LOCK:
+        held.set()
+        done.wait(1)
+threading.Thread(target=hold).start()
+held.wait()
+child = os.fork()
+if not child:
+    os._exit(len(pdfmotor.Document(sys.argv[1])))
+print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+
+
+def test_fork_while_another_thread_reads(tmp):
+    """Başka iş parçacığı PDF okurken çatallanan süreç kilitlenmez."""
+    if hasattr(os, "fork"):
+        path = drawn(tmp, lambda page: page.insert_text((72, 100), "metin"), pages=3)
+        res = subprocess.run([sys.executable, "-W", "ignore", "-c", FORK, path, os.path.dirname(pdfmotor.__file__)],
+                             capture_output=True, text=True, timeout=20)
+        assert res.stdout.strip() == "3", (res.stdout, res.stderr[-500:])
+
+
 def test_broken_page_is_reported(tmp):
     """Okunamayan sayfa sessizce boş sayılmaz; öbür sayfalar okunur."""
     path = drawn(tmp, lambda page: page.insert_text((72, 100), "Gerekli olan bir satır"), pages=3)
@@ -522,7 +601,7 @@ def test_broken_page_is_reported(tmp):
         f.write(data[:start] + b"\nnull".ljust(end - start - 1) + b"\n" + data[end:])
     with pdfmotor.Document(path) as doc:
         pages = list(doc.pages())
-        assert not doc.save_visible(os.path.join(tmp, "gorunen.pdf"))
+        assert not doc.save_visible(os.path.join(tmp, "gorunen.pdf")) and not doc.is_blank(2)
     assert [page.broken for page in pages] == [False, True, False] and not pages[1].pieces and pages[2].pieces
 
 
