@@ -2,6 +2,7 @@
 import bisect, collections, functools, itertools, re, unicodedata
 
 BULLET_CHARS = "•▪◦■●○‣⁃∙◆◇▸►➢❖"
+SCRIPT_DIGITS = re.compile("([⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+)")
 LIGATURES = {0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st"}
 
 
@@ -27,7 +28,13 @@ dropped_chars = functools.lru_cache(Dropped)
 
 def clean(text, ignore=""):
     """Boşluksuz, madde imsiz, birleşik harfleri açılmış (NFKC) metin: iki taraf bu biçimde karşılaştırılır."""
-    text = unicodedata.normalize("NFKC", text).translate(dropped_chars(ignore))
+    # NFKC birleşik harfleri açarken 10² ile 102'yi de eşitler. Rakamların konumunu koru.
+    if not text.isascii() and SCRIPT_DIGITS.search(text):
+        text = "".join(part if i % 2 else unicodedata.normalize("NFKC", part)
+                       for i, part in enumerate(SCRIPT_DIGITS.split(text)))
+    else:
+        text = unicodedata.normalize("NFKC", text)
+    text = text.translate(dropped_chars(ignore))
     if "...." in text or "____" in text:                # noktalı çizginin uzunluğu motordan motora değişir
         text = re.sub(r"([._])\1{3,}", r"\1\1\1", text)
     return text

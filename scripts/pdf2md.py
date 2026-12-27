@@ -12,10 +12,10 @@ Alt komutlar:
 Çalıştırma: uv run pdf2md.py <alt komut> ...
 """
 import argparse, collections, concurrent.futures, html, itertools, json, os, re, shutil, statistics, subprocess, sys, tempfile
-import unicodedata
+import hashlib, unicodedata
 
-from karsilastir import BULLET_CHARS, LIGATURES, clean, compare, is_pua, md_plain, restore_colons
-from pdfmotor import Document, PdfError
+from karsilastir import BULLET_CHARS, LIGATURES, SCRIPT_DIGITS, clean, compare, is_pua, md_plain, restore_colons
+from pdfmotor import Document, PdfError, has_eof
 
 SYMBOL_FONTS = ("opensymbol", "symbol", "wingdings", "webdings", "zapfdingbats", "dingbats")
 OMISSION = re.compile(r"^[\[(]?\s*(…|\.{3,})\s*[\])]?$")   # tek başına duran atlama işareti
@@ -243,7 +243,7 @@ def image_only(doc, info, own):
 
     Taranmış sayfada damga, sayfa numarası ya da kısa bir not metin olarak durabilir. Metin sayfalarında da
     geçen görsel antetli kâğıdın zeminidir, tarama değildir."""
-    paper = {key for page in info if own[page["no"]] >= 150 for _, key in page["images"]}
+    paper = {key for page in info if own[page["no"]] >= 150 for _, key in page["images"] if key is not None}
     scanned, blank = [], []
     for page in info:
         number = page["no"]
@@ -1010,34 +1010,146 @@ def plan_split(blocks, split_level, title, source, page_markers):
     return files, len(chunks)
 
 
-def clear_previous(outdir, base, source, names):
-    """Bu PDF'in önceki koşusundan kalan, yeni çıktıda olmayan dosyaların yolları. Dizin başka bir PDF'inse boş döner;
-    yazılacaklar arasında dizin de varsa durur."""
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def pdf_stamp(path):
+    """Uzun dönüştürmelerde aynı yolun okuma sırasında başka bir dosyaya dönüşmesini de yakala."""
     try:
-        with open(os.path.join(outdir, "00-icindekiler.md"), encoding="utf-8") as f:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        die(f"dosya bulunamadı: {path}")
+    except OSError as exc:
+        die(f"PDF bilgileri okunamadı: {exc}")
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def pdf_sha256(path):
+    try:
+        return file_sha256(path)
+    except OSError as exc:
+        die(f"PDF özeti hesaplanamadı: {exc}")
+
+
+def valid_digest(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def valid_report(report):
+    """Doğrulama ve eski çıktıları temizleme kararlarında kullanılan alanları denetle."""
+    if not isinstance(report, dict) or not valid_digest(report.get("pdf_sha256")):
+        return False
+    first, last, count = (report.get(k) for k in ("first_page", "last_page", "pages"))
+    if not all(type(n) is int for n in (first, last, count)) or not 1 <= first <= last <= count:
+        return False
+
+    def in_range(page):
+        return type(page) is int and first <= page <= last
+
+    if any(type(report.get(k)) is not bool for k in ("raw_text", "dehyphenate", "truncated")):
+        return False
+    for key in ("image_only_pages", "ocr_pages", "broken_pages", "multicolumn_pages"):
+        pages = report.get(key)
+        if not isinstance(pages, list) or not all(map(in_range, pages)):
+            return False
+    for key, kinds in (("dropped", ("kenar", "drop", "icindekiler", "dondurulmus")), ("doubled", ("cift",))):
+        lines = report.get(key)
+        if not isinstance(lines, list):
+            return False
+        for line in lines:
+            if not isinstance(line, dict) or not in_range(line.get("p")) or line.get("k") not in kinds \
+                    or not isinstance(line.get("t"), str) or type(line.get("top")) is not bool:
+                return False
+            if key == "doubled" and (type(line.get("n")) is not int or line["n"] < 0):
+                return False
+    blocks, colons = report.get("block_kinds"), report.get("colons")
+    if not isinstance(blocks, str) or not re.fullmatch("[hlp]+", blocks) or not isinstance(colons, dict):
+        return False
+    return all(isinstance(ends, list) and all(isinstance(end, str) and not end.strip(":") for end in ends)
+               for ends in colons.values())
+
+
+def previous_parts(outdir, base, current):
+    """Bölüm adları yalnız aynı kaynağın raporundan gelir. İçindekilere elle bağlantı eklenmiş olabilir."""
+    try:
+        with open(os.path.join(outdir, base + ".rapor.json"), encoding="utf-8") as f:
+            report = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not valid_report(report) or any(report.get(k) != current[k] for k in ("pdf", "md", "pdf_sha256")):
+        return {}
+    parts = report.get("section_sha256")
+    if not isinstance(parts, dict) or not parts or report.get("files") != sorted([base + ".md", "00-icindekiler.md", *parts]):
+        return {}
+    if any(not re.fullmatch(r"bolumler/[0-9]{2,}-[a-z0-9-]+\.md", name)
+           or not valid_digest(value) for name, value in parts.items()):
+        return {}
+    return parts
+
+
+def check_output_paths(outdir, base, pdf):
+    """Ana çıktı ve rapor bağlantı üzerinden de kaynağa veya bölüm dosyalarına yazmasın."""
+    folder = os.path.realpath(os.path.join(outdir, "bolumler")).casefold()
+    index = os.path.realpath(os.path.join(outdir, "00-icindekiler.md")).casefold()
+    targets = set()
+    for suffix in (".md", ".rapor.json"):
+        path = os.path.join(outdir, base + suffix)
+        target = os.path.realpath(path)
+        if os.path.exists(target) and os.path.samefile(target, pdf):
+            die(f"{path} kaynak PDF'in üzerine yazardı; başka bir klasör ver.")
+        target = target.casefold()
+        if target in targets or os.path.islink(path) and (target == index or os.path.dirname(target) == folder):
+            die(f"{path} başka bir çıktıyla çakışıyor; başka bir klasör ver.")
+        targets.add(target)
+
+
+def clear_previous(outdir, base, report):
+    """Tüm hedefleri taşımadan önce denetle. Yalnız değişmemiş eski bölümleri silmeye izin ver."""
+    check_output_paths(outdir, base, report["pdf"])
+    source, index = os.path.basename(report["pdf"]), "00-icindekiler.md"
+    names = set(report["files"])
+    fresh = set(map(str.casefold, names))
+    index_path = os.path.join(outdir, index)
+    try:
+        with open(index_path, encoding="utf-8") as f:
             text = f.read()
         m = re.search(r"(?m)^Kaynak: `(.+)`$", text)
         main = re.match(r'---\ntitle: .*\nkaynak: (".+")\n', text)      # "00-icindekiler.pdf"in ana çıktısı
         owner = m.group(1) if m else json.loads(main.group(1)) if main else ""
-        old = {"00-icindekiler.md", *re.findall(r"\]\((bolumler/\d{2,}(?:-\d{2,})*-[a-z0-9-]+\.md)\)", text)}
     except FileNotFoundError:
-        owner, old = None, set()
-    except (OSError, ValueError):       # okunamıyor: bu betiğin yazdığı dosya değildir
-        owner, old = "", set()
-    if "00-icindekiler.md" in map(str.casefold, names) and owner not in (None, source):
-        die(f"{outdir} klasöründeki 00-icindekiler.md " + (f"`{owner}` için yazılmış" if owner else "bu betiğin çıktısı değil")
-            + "; başka bir klasör ver.")
+        owner = None
+    except (OSError, ValueError):
+        owner = ""
     if owner not in (None, source):
+        if index in fresh:
+            die(f"{index_path} " + (f"`{owner}` için yazılmış" if owner else "bu betiğin çıktısı değil")
+                + "; başka bir klasör ver.")
         return []
-    try:
-        with open(os.path.join(outdir, base + ".rapor.json"), encoding="utf-8") as f:
-            old = set(json.load(f)["files"])       # rapor varsa kesin liste odur; dizine kullanıcı da bağlantı eklemiş olabilir
-    except (OSError, ValueError, AttributeError, TypeError, KeyError):
-        pass
-    fresh = set(map(str.casefold, names))       # büyük/küçük harf ayırmayan diskte yeni yazılan dosya silinmesin
-    # yalnız kendi yazdıkları; klasördeki öteki dosyalara dokunulmaz
-    return [os.path.join(outdir, name) for name in old if name.casefold() not in fresh
-            and re.fullmatch(r"00-icindekiler\.md|bolumler/[^/\\]+\.md", name) and os.path.isfile(os.path.join(outdir, name))]
+    parts = previous_parts(outdir, base, report)
+    if index in fresh and base.casefold() != "00-icindekiler" and os.path.lexists(index_path) \
+            and (not parts or os.path.islink(index_path)):
+        die(f"{index_path} için geçerli bölüm raporu yok veya dosya bağlantı; başka bir klasör ver.")
+    folder = os.path.join(outdir, "bolumler")
+    if os.path.islink(folder) or os.path.realpath(folder) != os.path.join(os.path.realpath(outdir), "bolumler"):
+        if any(name.startswith("bolumler/") for name in names):
+            die(f"{folder} bir bağlantı; başka bir klasör ver.")
+        return []
+    stale = [index_path] if parts and owner == source and index not in fresh and not os.path.islink(index_path) else []
+    for name in sorted(parts.keys() | {n for n in names if n.startswith("bolumler/")}):
+        path = os.path.join(outdir, name)
+        if not os.path.lexists(path):
+            continue
+        if name not in parts or os.path.islink(path) or not os.path.isfile(path) or file_sha256(path) != parts[name]:
+            if name in names:
+                die(f"{path} önceki çıktıyla eşleşmiyor; başka bir klasör ver.")
+        elif name.casefold() not in fresh:
+            stale.append(path)
+    return stale
 
 
 def write_files(outdir, files, ready):
@@ -1083,8 +1195,7 @@ def open_pdf(path):
             die("PDF parola korumalı; önce parolasız bir kopya gerekir.")
         with open(path, "rb") as f:
             head = f.read(1024)
-            f.seek(max(0, os.path.getsize(path) - 2048))
-            if b"%PDF-" in head and b"%%EOF" not in f.read():
+            if b"%PDF-" in head and not has_eof(f):
                 die("PDF açılamadı. HASARLI: dosyanın sonu eksik (yarım inmiş olabilir); yeniden indir")
         die(f"PDF açılamadı: {exc}")
 
@@ -1287,6 +1398,7 @@ def cmd_probe(args):
 # ---------------------------------------------------------------- convert
 
 def cmd_convert(args):
+    stamp = pdf_stamp(args.pdf)
     st = prepare(args)
     geo = st["geo"]
     mode = pick_para_mode(geo) if args.para_mode == "auto" else args.para_mode
@@ -1315,7 +1427,8 @@ def cmd_convert(args):
         if m := re.match(r"#{1,6} (.*)", block_md(b)):
             colons[m.group(1)].append(b["colon"])
     drops = st["dropped"]
-    report = {"pdf": os.path.abspath(args.pdf), "md": os.path.abspath(md_path), "files": sorted(files),
+    report = {"pdf": os.path.abspath(args.pdf), "pdf_sha256": pdf_sha256(args.pdf),
+              "md": os.path.abspath(md_path), "files": sorted(files),
               "pages": st["npages"], "first_page": st["first"],
               "last_page": st["last"], "body_style": fmt_key(st["body"]),
               "heading_map": {fmt_key(k): v for k, v in st["hmap"].items()}, "para_mode": mode,
@@ -1328,9 +1441,20 @@ def cmd_convert(args):
                          "bookmarks": len(st["toc"])},
               "block_kinds": "".join("h" if b["level"] else "l" if b["li"] else "p" for b in blocks),
               "dropped": drops, "doubled": st["doubled"]}
+    if nfiles:
+        report["section_sha256"] = {
+            name: hashlib.sha256(text.replace("\n", os.linesep).encode("utf-8", "replace")).hexdigest()
+            for name, text in files.items() if name.startswith("bolumler/")}
     files[base + ".rapor.json"] = json.dumps(report, ensure_ascii=False)
+
+    def ready():
+        stale = clear_previous(args.outdir, base, report)
+        if pdf_stamp(args.pdf) != stamp:
+            die("PDF dönüştürme sırasında değişti; convert'i yeniden çalıştır.")
+        return stale
+
     try:
-        write_files(args.outdir, files, lambda: clear_previous(args.outdir, base, os.path.basename(args.pdf), files))
+        write_files(args.outdir, files, ready)
     except OSError as exc:
         die(f"çıktı yazılamadı: {exc}")
     size = os.path.getsize(md_path)
@@ -1532,8 +1656,9 @@ def cmd_verify(args):
     if not os.path.isfile(args.md):
         die(f"dosya bulunamadı: {args.md}")
     md = read_text(args.md)
+    stamp = pdf_stamp(args.pdf)
     with open_pdf(args.pdf) as doc:
-        npages = len(doc)
+        npages, truncated = len(doc), doc.truncated
     report_path = os.path.splitext(args.md)[0] + ".rapor.json"
     foreign, report = not os.path.exists(report_path), {}
     if foreign:
@@ -1542,15 +1667,19 @@ def cmd_verify(args):
     else:
         try:
             report = json.loads(read_text(report_path))
-        except ValueError:
+        except (ValueError, RecursionError):
             report = None
-        if not isinstance(report, dict):
+        if isinstance(report, dict) and report.get("ignore_chars"):
+            die("rapor betiğin eski sürümüyle yazılmış, bütün ':' işaretlerini yok sayıyor; convert'i yeniden çalıştır.")
+        if isinstance(report, dict) and "pages" in report and "pdf_sha256" not in report:
+            die("eski raporda PDF özeti yok; convert'i yeni bir klasörde yeniden çalıştır.")
+        if not valid_report(report):
             die(f"rapor bozuk: {report_path}; convert'i yeniden çalıştır.")
-    if report.get("pages", npages) != npages:
-        die(f"bu Markdown {report['pages']} sayfalık bir PDF'ten üretilmiş, verilen PDF {npages} sayfa; dosyaları denetle.")
-    first, last = report.get("first_page", 1), min(npages, report.get("last_page", npages))
-    if report.get("ignore_chars"):
-        die("rapor betiğin eski sürümüyle yazılmış, bütün ':' işaretlerini yok sayıyor; convert'i yeniden çalıştır.")
+        if report["pages"] != npages:
+            die(f"bu Markdown {report['pages']} sayfalık bir PDF'ten üretilmiş, verilen PDF {npages} sayfa; dosyaları denetle.")
+        if report["pdf_sha256"] != pdf_sha256(args.pdf):
+            die("PDF değişmiş veya rapor başka bir PDF'e ait; dosyaları denetle, convert'i yeni bir klasörde yeniden çalıştır.")
+    first, last = report.get("first_page", 1), report.get("last_page", npages)
     ignore = args.ignore or ""
     dropped, by_page = report.get("dropped", []), collections.defaultdict(list)
     for d in dropped + report.get("doubled", []):
@@ -1558,6 +1687,8 @@ def cmd_verify(args):
     plain = md_plain(restore_colons(md, report.get("colons", {})), report.get("raw_text", False), foreign, report.get("block_kinds", ""))
     b = clean(plain, ignore)
     orders, engine = reference_pages(args.pdf, first, last)
+    if pdf_stamp(args.pdf) != stamp:
+        die("PDF doğrulama sırasında değişti; dosyaları denetle.")
     r = compare(orders, by_page, b, ignore, report.get("dehyphenate", False), foreign)
     if r["a"] == 0:
         die("başvuru metni boş: PDF'te metin katmanı yok ya da okunamadı; karşılaştırma yapılamadı.")
@@ -1599,7 +1730,9 @@ def cmd_verify(args):
     warns = []
     if not engine:
         warns.append("pdftotext yok: metin, onu çıkaran motorun kendisiyle karşılaştırıldı; motorun atladığı harf görünmez")
-    if report.get("truncated"):
+    if any(SCRIPT_DIGITS.search(text) for text in miss + extra):
+        warns.append("üst veya alt simgeli rakam farkı var, sayıların anlamını PDF'ten denetle")
+    if truncated or report.get("truncated"):
         warns.append("PDF'in sonu eksik (yarım inmiş olabilir)")
     if foreign and (pictures := pages_without_text(args.pdf, orders[0])):
         warns.append(f"s. {page_list(pictures)} yalnız görsel ya da bozuk; PDF'te metinleri yok, Markdown'da olup olmadıkları denetlenmedi")

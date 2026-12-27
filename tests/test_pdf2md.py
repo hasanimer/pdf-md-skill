@@ -1072,6 +1072,39 @@ def test_ocr_layer_and_scans(tmp):
     assert "TARANMIŞ" not in run("probe", files[0])
 
 
+def test_scan_same_size_as_letterhead(tmp):
+    """Boyutu ve bayt sayısı antetle aynı olan farklı bir tarama, damgası olsa da bildirilir."""
+    def page(p, pno):
+        with pymupdf.open() as src:
+            sheet = src.new_page(width=595, height=842)
+            put(sheet, 72, 250, "ANTET" if pno == 1 else "375.000 TL", 24)
+            pix = sheet.get_pixmap(colorspace=pymupdf.csGRAY)
+        ref = p.insert_image(p.rect, pixmap=pix)
+        p.parent.update_stream(ref, pix.samples, compress=False)      # ikisi de 595 × 842 bayt
+        if pno == 1:
+            body(p)
+        else:
+            put(p, 400, 780, "ASLI GİBİDİR", 9)
+    files = draw_pdf(tmp, "farkli-gorsel", 2, page)
+    out = run("probe", files[0])
+    assert "KISMEN TARANMIŞ: s. 2 " in out and "UYGUN DEĞİL" in out, out
+    out, md = converted(files)
+    assert "s. 2 yalnız görsel" in out and "375.000 TL" not in md, out
+    assert "s. 2 yalnız görsel" in exact(files, "KABUL EDİLEBİLİR")
+
+
+def test_unknown_image_is_not_letterhead(tmp):
+    """Görsel verisi yoksa, yarım okunuyorsa ya da çok büyükse tarama uyarısı korunur."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md, pdfmotor
+    from unittest.mock import patch
+    pdf, _, _ = draw_pdf(tmp, "belirsiz", 2, lambda p, n: grey(p, p.rect))
+    for reads in ([0], [16, 8], [33 * 1024 * 1024]):
+        with patch.object(pdfmotor.c, "FPDFImageObj_GetImageDataRaw", side_effect=reads * 2):
+            info = [page for _, page in pdf2md.read_pages(pdf, 1, 2)]
+        assert pdf2md.image_only(None, info, {1: 200, 2: 10}) == ([2], []), info
+
+
 def test_few_scanned_pages(tmp):
     """Onda birden az sayfa yalnız görselse uyarı engelleyici (büyük harfli) değildir ama sayfalar sayılır."""
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 80))
@@ -1087,6 +1120,27 @@ def test_few_scanned_pages(tmp):
     assert "s. 5 yalnız görsel" in exact(files, "KABUL EDİLEBİLİR")
     os.remove(files[2][:-3] + ".rapor.json")            # başka araçla üretilmiş Markdown'da da sayılır
     assert "s. 5 yalnız görsel" in exact(files, "KABUL EDİLEBİLİR")
+
+
+def test_incremental_update_missing_eof(tmp):
+    """Eski kaydın son işareti, yeni kayıttan eksilen işaretin yerini tutmaz."""
+    pdf, out, md = draw_pdf(tmp, "ek-kayit", 1, lambda p, n: body(p, rows=10))
+    with pymupdf.open(pdf) as doc:
+        doc.set_metadata({"title": "Ek kayıt"})
+        doc.saveIncr()
+    with open(pdf, "rb") as f:
+        data = f.read().rstrip()
+    assert data[-2048:].count(b"%%EOF") == 2 and data.endswith(b"%%EOF")
+    assert "HASARLI" not in run("probe", pdf)
+    with open(pdf, "wb") as f:
+        f.write(data[:-5])
+    probe = run("probe", pdf)
+    assert "HASARLI" in probe and "UYGUN DEĞİL" in probe, probe
+    assert "sonu eksik" in run("convert", pdf, out)
+    result = run("verify", md, pdf)
+    assert "sonu eksik" in result and "TAM EŞLEŞME" not in result, result
+    os.remove(md[:-3] + ".rapor.json")
+    assert "sonu eksik" in run("verify", md, pdf)
 
 
 def test_damaged_and_miscoded(tmp):
@@ -1526,6 +1580,78 @@ def test_split_rerun(tmp):
     assert "bir klasör değil" in run("convert", pdf, note, ok=False)
 
 
+def test_split_checks_every_target_before_writing(tmp):
+    """Son bölümdeki çakışma da önceki dosyalardan hiçbirini değiştirmemeli."""
+    def page(p, number):
+        put(p, 72, 90, f"Karar {number}", 14, "hebo")
+        body(p, top=120, rows=10)
+    pdf, out, md = draw_pdf(tmp, "cakisiyor", 2, page)
+    parts = os.path.join(out, "bolumler")
+    os.makedirs(parts)
+    note = os.path.join(parts, "02-karar-2.md")
+    with open(note, "w", encoding="utf-8") as f:
+        f.write("Bu benim notum.")
+    assert "02-karar-2.md" in run("convert", pdf, out, "--split-level", "1", ok=False)
+    assert read(note) == "Bu benim notum." and os.listdir(parts) == ["02-karar-2.md"]
+    assert os.listdir(out) == ["bolumler"] and not os.path.exists(md)
+
+
+def test_split_untrusted_report(tmp):
+    """İçindekilere elle eklenen bağlantı da raporsuz kalmış bölüm de silinmez."""
+    pdf, out, _ = draw_pdf(tmp, "koru", 1, lambda p, n: body(p))
+    for i, invalid in enumerate((None, "{bozuk", '{"files": [null]}', '{"files": ["bolumler/04-notum.md"]}')):
+        folder = os.path.join(out, str(i))
+        run("convert", pdf, folder, "--split-level", "1")
+        report = os.path.join(folder, "koru.rapor.json")
+        part = os.path.join(folder, "bolumler", "00-giris.md")
+        index = os.path.join(folder, "00-icindekiler.md")
+        note = os.path.join(folder, "bolumler", "04-notum.md")
+        with open(note, "w", encoding="utf-8") as f:
+            f.write("Kişisel not.")
+        with open(index, "a", encoding="utf-8") as f:
+            f.write("- [Not](bolumler/04-notum.md)\n")
+        if invalid is None:
+            os.remove(report)
+        else:
+            with open(report, "w", encoding="utf-8") as f:
+                f.write(invalid)
+        before = list(map(read, (part, index, note)))
+        assert "başka bir klasör ver" in run("convert", pdf, folder, "--split-level", "1", ok=False)
+        run("convert", pdf, folder)
+        assert list(map(read, (part, index, note))) == before
+
+
+def test_split_changed_part(tmp):
+    """Kullanıcının sonradan değiştirdiği bölümün üzerine yazılmaz ve bölüm silinmez."""
+    pdf, out, _ = draw_pdf(tmp, "degisen", 1, lambda p, n: body(p))
+    run("convert", pdf, out, "--split-level", "1")
+    part = os.path.join(out, "bolumler", "00-giris.md")
+    with open(part, "w", encoding="utf-8") as f:
+        f.write("Kendi metnim.")
+    assert "00-giris.md" in run("convert", pdf, out, "--split-level", "1", ok=False)
+    run("convert", pdf, out)
+    assert read(part) == "Kendi metnim."
+
+
+def test_split_protects_links(tmp):
+    if os.name == "nt":
+        return
+    pdf, out, _ = draw_pdf(tmp, "bagli", 1, lambda p, n: body(p))
+    run("convert", pdf, out, "--split-level", "1")
+    folder, name = os.path.join(out, "bolumler"), "00-giris.md"
+    part, note = os.path.join(folder, name), os.path.join(tmp, name)
+    os.replace(part, note)
+    before = read(note)
+    os.symlink(note, part)
+    assert "başka bir klasör ver" in run("convert", pdf, out, "--split-level", "1", ok=False)
+    os.unlink(part)
+    os.rmdir(folder)
+    os.symlink(tmp, folder)
+    assert "başka bir klasör ver" in run("convert", pdf, out, "--split-level", "1", ok=False)
+    run("convert", pdf, out)
+    assert read(note) == before
+
+
 def test_two_documents_in_one_folder(tmp):
     """Aynı klasöre bölünmeden dönüştürülen başka belge, ötekinin bölümlerini silmez."""
     def page(p, pno):
@@ -1543,15 +1669,19 @@ def test_index_of_another_document_is_never_removed(tmp):
     def page(p, pno):
         put(p, 72, 90, f"Karar {pno}", 14, "hebo")
         body(p, top=120, rows=30)
-    pdf, out, _ = draw_pdf(tmp, "eski", 3, page)
-    index, parts = os.path.join(out, "00-icindekiler.md"), os.path.join(out, "bolumler")
-    for other in ("# Dizin\n\nKaynak: `baska.pdf`\n", "# Elle yazılmış\n"):
+    pdf, root, _ = draw_pdf(tmp, "eski", 3, page)
+    for i, other in enumerate(("# Dizin\n\nKaynak: `baska.pdf`\n", "# Elle yazılmış\n")):
+        out = os.path.join(root, str(i))
+        index, parts = os.path.join(out, "00-icindekiler.md"), os.path.join(out, "bolumler")
         run("convert", pdf, out, "--split-level", "1")
         with open(index, "w", encoding="utf-8") as f:
             f.write(other)
         run("convert", pdf, out)
         assert read(index) == other and len(os.listdir(parts)) == 3, other
         os.remove(index)
+        # Son raporda artık bölümler yok. Dizin kaldırılsa da sahipliği belirsiz dosyalara yazılmaz.
+        assert "başka bir klasör ver" in run("convert", pdf, out, "--split-level", "1", ok=False)
+        assert not os.path.exists(index) and len(os.listdir(parts)) == 3
 
 
 def test_failed_write_keeps_the_previous_output(tmp):
@@ -1602,6 +1732,27 @@ def test_linked_or_restricted_output_stays_so(tmp):
     run("convert", pdf, out)
     assert os.path.islink(md) and "Dava konusu" in read(target), read(target)[:200]
     assert os.stat(report).st_mode & 0o777 == 0o600, oct(os.stat(report).st_mode)
+
+
+def test_main_outputs_cannot_redirect_into_input_or_parts(tmp):
+    if os.name == "nt":
+        return
+    pdf, out, md = draw_pdf(tmp, "hedef", 1, lambda p, n: body(p, rows=10))
+    folder = os.path.join(out, "bolumler")
+    os.makedirs(folder)
+    note = os.path.join(folder, "04-notum.md")
+    with open(note, "w", encoding="utf-8") as f:
+        f.write("Benim notum")
+    with open(pdf, "rb") as f:
+        original = f.read()
+    for name in (md, md[:-3] + ".rapor.json"):
+        for dest in (pdf, note):
+            os.symlink(dest, name)
+            assert "başka bir klasör ver" in run("convert", pdf, out, "--split-level", "1", ok=False)
+            os.unlink(name)
+            assert read(note) == "Benim notum" and os.listdir(out) == ["bolumler"]
+            with open(pdf, "rb") as f:
+                assert f.read() == original
 
 
 def test_failed_write_through_a_link(tmp):
@@ -1970,6 +2121,85 @@ def test_soft_hyphen_joins_the_word(tmp):
             put(p, 72, 100 + 28 * i, "Dava konusu olayda mahkemece verilen karar usul ve yasaya uygun yönet\xad")
             put(p, 72, 114 + 28 * i, "melik hükümlerine göre verilmiştir.")
     assert converted(draw_pdf(tmp, "yumusak", 1, page))[1].count("yönetmelik") == 12
+
+
+def test_verify_superscript_digit(tmp):
+    def page(p, n):
+        put(p, 72, 90, "Hesapta 10² olarak verilen deger.")
+        body(p, top=120, rows=10)
+    files = draw_pdf(tmp, "uslu", 1, page)
+    converted(files)
+    exact(files)
+    out, _ = replaced(files, ("10²", "102"))
+    assert "TAM EŞLEŞME" not in out and "EKSİK [1] ² FAZLA [1] 2" in out, out
+    assert "UYARI: üst veya alt simgeli rakam" in out, out
+
+
+def test_verify_source_changed(tmp):
+    """Aynı sayfa sayısı ve aynı metin, görseli değişen PDF'in eski raporunu geçerli kılmaz."""
+    files = draw_pdf(tmp, "kaynak", 2, lambda p, n: n == 2 or body(p))
+    pdf, _, md = files
+    converted(files)
+    copy = shutil.copyfile(pdf, os.path.join(tmp, "kopya.pdf"))
+    assert EXACT in run("verify", md, copy)
+    with pymupdf.open(pdf) as doc:
+        page = doc[1]
+        grey(page, page.rect)
+        doc.saveIncr()
+    out = run("verify", md, pdf, ok=False)
+    assert "PDF değişmiş" in out and "TAM EŞLEŞME" not in out and "Karşılaştırma motoru" not in out, out
+    converted(files)
+    assert "s. 2 yalnız görsel" in exact(files, "KABUL EDİLEBİLİR")
+
+
+def test_pdf_changes_during_processing(tmp):
+    """Kaynak okunurken değişirse eski metinle yeni PDF için geçerli rapor veya sonuç üretilmez."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    from unittest.mock import patch
+    files = draw_pdf(tmp, "degisiyor", 1, lambda p, n: body(p, rows=8))
+    pdf, out, md = files
+    digest = pdf2md.pdf_sha256
+
+    def append(path):
+        value = digest(path)
+        with open(path, "ab") as f:
+            f.write(b"\n")
+        return value
+
+    for args in (["convert", pdf, out], ["verify", md, pdf]):
+        with patch.object(pdf2md, "pdf_sha256", append), patch.object(sys, "argv", [SCRIPT] + args):
+            try:
+                pdf2md.main()
+                raise AssertionError("işlem durmalıydı")
+            except SystemExit as exc:
+                assert "sırasında değişti" in str(exc), exc
+        if args[0] == "convert":
+            assert not os.listdir(out)
+            converted(files)
+
+
+def test_verify_invalid_report(tmp):
+    """Eski ya da bozuk raporla sayfa seçilmez, dönüştürme yenilenir."""
+    files = draw_pdf(tmp, "bozukrapor", 3, lambda p, n: body(p, rows=8))
+    converted(files, "--start-page", "2")
+    path = files[2][:-3] + ".rapor.json"
+    original = json.loads(read(path))
+    for key, value in (("last_page", None), ("last_page", 4), ("last_page", 1), ("first_page", "2"),
+                       ("first_page", 0), ("first_page", True), ("pages", 3.0), ("pdf_sha256", None),
+                       ("truncated", "false"), ("raw_text", 0), ("dehyphenate", None),
+                       ("image_only_pages", [1]), ("ocr_pages", [False]), ("broken_pages", None),
+                       ("colons", {"Başlık": [42]}), ("block_kinds", "xyz"), ("dropped", [None]),
+                       ("doubled", [{"p": 2, "t": "x", "top": True, "k": "cift", "n": "iki"}])):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**original, key: value}, f)
+        out = run("verify", files[2], files[0], ok=False)
+        assert "rapor bozuk" in out and "Traceback" not in out, (key, value, out)
+    del original["pdf_sha256"]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(original, f)
+    out = run("verify", files[2], files[0], ok=False)
+    assert "eski" in out and "convert" in out and "TAM EŞLEŞME" not in out, out
 
 
 def test_verify_wrong_pdf(tmp):

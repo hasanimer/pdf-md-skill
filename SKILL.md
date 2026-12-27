@@ -48,7 +48,7 @@ Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `BOZUK SAYFA`, 
 uv run <skill>/scripts/pdf2md.py convert girdi.pdf <pdf-klasörü>/<pdf-adı>-md [seçenekler]
 ```
 
-Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` + `bolumler/` yazılır. Yeni dosyalar eksiksiz yazılınca aynı adlı eskilerin yerine geçer ve bu PDF'in önceki koşusundan kalan bölüm dosyaları silinir; klasördeki öteki dosyalara dokunmaz. Klasördeki `00-icindekiler.md` başka bir belgenin ise durur, o zaman başka klasör ver. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
+Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` ile `bolumler/` yazılır. Ana dosya, rapor ve içindekiler yenilenebilir. Elle yapılmış düzenlemeler varsa ayrı bir klasör seç. Betik yalnız aynı PDF'in geçerli raporunda kayıtlı, değişmemiş bölümleri yeniler veya siler. Çakışmada mevcut dosyaları koru ve boş bir klasör kullan. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
 
 | Seçenek | Ne zaman |
 |---|---|
@@ -70,6 +70,8 @@ uv run <skill>/scripts/pdf2md.py verify <çıktı>/<ad>.md girdi.pdf
 
 Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. Bu adım `TAM EŞLEŞME` ile ya da `KABUL EDİLEBİLİR` sonucunda `--show`u fark sayısına çıkarıp listelenen **her** farkı ve her `UYARI` satırını açıkladığında biter.
 
+- Rapor eski, bozuk veya PDF'in içerik özetiyle uyumsuzsa kaynak dosyayı kontrol et. Doğru PDF'i yeni bir klasöre dönüştür ve yeni raporla doğrula.
+- Üst veya alt simgeli rakam uyarısında ilgili ifadeyi PDF'ten denetle. `10²` ile `102` farklı değerlerdir.
 - "Bilerek atılan, karşılaştırma dışı" satırlarını oku: orada sayılan üst/altbilgi, `--drop` ve döndürülmüş metin kalemleri gerçekten atılması gereken satırlar mı? Atılan satırlar fark olarak görünmez; bu liste tek denetim noktasıdır. Rakamı değişen kalıbın yanında gerçek iki örnek ve sayfası yazar.
 - `EKSİK` PDF'te olup Markdown'da olmayan, `FAZLA` Markdown'da olup PDF'te olmayan metindir; ikisi yan yanaysa biri ötekinin yerine geçmiştir. ▶ işaretinden önceki metin farkın yeridir. Rakam farkını (tarih, tutar, madde no) her zaman PDF'in o sayfasından denetle.
 - `YERİ FARKLI`: aynı metin iki tarafta da var, sırası değişik. Tablo hücresi, formül ve satıra sonradan basılmış simgede olağandır. Birini Markdown'da okuyup doğrula. İki değer birbirinin yerine geçmişse bu listede değil, `EKSİK` ve `FAZLA` çiftleri olarak görünür.

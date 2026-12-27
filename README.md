@@ -149,9 +149,9 @@ git clone https://github.com/hasanimer/pdf-md-skill "$HOME/.claude/skills/pdf-md
 
 ## Kullanım
 
-`convert`, verdiğiniz klasöre `belge.md` ile kararlarının dökümü olan `belge.rapor.json` dosyasını yazar. Raporu silmeyin: `verify` hangi satırların bilerek atıldığını oradan okur.
+`convert`, verdiğiniz klasöre `belge.md` ve `belge.rapor.json` dosyalarını yazar. Raporu Markdown'ın yanında tutun. `verify`, sayfa aralığını ve atılan satırları kullanmadan önce PDF'in içerik özetini (SHA-256) rapordakiyle karşılaştırır. Dosyanın adı değişebilir. PDF'in içeriği değişmişse, rapor bozuksa veya eski sürümde üretilmiş ve özet içermiyorsa yeni bir klasöre tekrar dönüştürün.
 
-Aynı klasöre yeniden dönüştürürseniz `belge.md`nin üzerine sormadan yazar ve önceki dönüştürmeden kalan bölüm dosyalarını siler. Elle düzelttiğiniz Markdown'ı başka adla saklayın; klasördeki öteki dosyalara dokunmaz.
+Aynı klasörde yeniden çalıştırdığınızda ana Markdown, rapor ve üretilen içindekiler dosyası yenilenebilir. Elle yaptığınız düzenlemeleri ayrı kaydedin. Araç `bolumler/` altında yalnızca aynı PDF'in geçerli raporunda kayıtlı, değişmemiş bölümleri yeniler veya siler. Hedefte başka bir dosya veya düzenlenmiş bir bölüm varsa hiçbir çıktıyı değiştirmeden durur. Bu durumda boş bir klasör seçin.
 
 Sık gereken seçenekler:
 
@@ -197,7 +197,7 @@ flowchart TD
 - Tablolar düz metne dönüşür, görseller aktarılmaz.
 - Yan yazılmış metin aktarılmaz. `probe` sayfasıyla bildirir; `verify` atılan satırlar arasında gösterir, ancak uzunsa ayrıca uyarır.
 - Arapça ve İbranice alıntıların harfleri ters ya da karışık sırada çıkabilir; bunları PDF'ten denetleyin.
-- Dipnotlar sayfadaki yerlerinde kalır: sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir. Dipnot işaretleri `<sup>` olur; öteki üst ve alt simgeler düz metne katılır (`H₂O` → `H2O`).
+- Dipnotlar sayfadaki yerlerinde kalır. Sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir. Dipnot işaretleri `<sup>` olur. Yalnızca yazı konumuyla oluşturulan üst ve alt simgeler düz metne katılabilir. Metinde ayrı karakter olarak bulunan `²` veya `₂` gibi rakamları `verify` ayırt eder ve örneğin `10²` yerine `102` yazıldığında uyarır.
 - Bölüm başındaki birkaç satır boyundaki ilk harf yanlış satıra düşebilir.
 - PDF'te kapatılmış, ekranda görünmeyen katmanlardaki metin (taslak notu gibi) de aktarılır. `verify` onu `FAZLA` diye gösterir; `--drop` ile atabilirsiniz.
 
@@ -285,7 +285,9 @@ uv run scripts/pdf2md.py verify output/document.md document.pdf
 
 In the report ([sample](#fark-raporu)), `EKSİK` marks text missing from the Markdown, `FAZLA` extra text, `YERİ FARKLI` text in a different place, `UYARI` a warning, and `s. 17` is the page. Only the 8 largest differences of each kind are listed, so a one-digit change can be left out; add `--show 200` to see more.
 
-Keep `document.rapor.json` next to the Markdown: without it, the headers dropped on purpose are counted as missing text. Converting into the same folder again overwrites `document.md` without asking and deletes the section files of the previous run; save hand-edited Markdown under another name.
+Keep `document.rapor.json` next to the Markdown. Without it, headers dropped on purpose count as missing text. Verification checks the PDF's SHA-256 digest before using the report. If the PDF has changed or the report is invalid or lacks a digest, convert again in a new folder.
+
+Save edits to the main Markdown or index under another name before converting again. Only unchanged section files listed in a matching report can be replaced or removed. If another file occupies a section's destination, conversion stops before replacing any output.
 
 ### Engine only: `pdfmotor`
 

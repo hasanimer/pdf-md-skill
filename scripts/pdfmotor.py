@@ -9,12 +9,12 @@ PDFium'un atladığı ya da değiştirdiği harfleri geri getirmek bu modülün 
 
 Koordinatlar punto cinsindendir; başlangıç noktası, sayfanın göründüğü yöndeki sol üst köşesidir.
 """
-import atexit, collections, ctypes, functools, io, itertools, math, operator, os, re, struct, threading
+import atexit, collections, ctypes, functools, hashlib, io, itertools, math, operator, os, re, struct, threading
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["Document", "Page", "PdfError"]
 
 BOLD_NAME = re.compile(r"bold|black|heavy|semibd|demi(?!r)|kal.{0,2}n\b|(?:^|-)medi(?:$|[^u])"
@@ -37,8 +37,8 @@ class Page:
     """pieces: aynı taban çizgisinde kesintisiz duran metin parçaları.
 
     Her parça {"x0","y0","x1","y1","base","size","spans"}; her span {"text","size","font","bold","ital"}.
-    rotated: yatay olmayan metinler. images: [(sayfanın kapladığı oranı, kimliği)]; aynı görsel her sayfada aynı
-    kimliği taşır. hidden: görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı). grids: çizgili
+    rotated: yatay olmayan metinler. images: [(sayfanın kapladığı oranı, kimliği)]; kimlik alınamazsa None.
+    hidden: görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı). grids: çizgili
     tablo sayısı. broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur, boyutu A4 varsayılır.
     """
     __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids", "broken")
@@ -96,6 +96,19 @@ def _guarded(method):
     return call
 
 
+def has_eof(stream):
+    """PDFium yarım belgeyi sessizce onarabilir. Son satırdaki işaret önceki kayda ait olmamalı."""
+    end = stream.seek(0, os.SEEK_END)
+    while end:
+        start = max(0, end - 2048)
+        stream.seek(start)
+        tail = stream.read(end - start).rstrip(b"\x00\t\n\f\r ")
+        if not start or len(tail) >= 6:       # en az bir satır sonu ve %%EOF
+            return re.search(rb"[\r\n][ \t]*%%EOF\Z", tail) is not None
+        end = start + len(tail)              # boşluklar işareti iki okuma arasına taşımış olabilir
+    return False
+
+
 class Document:
     """Yolu verilen PDF. Dosya PDF olarak açılamazsa PdfError yükseltir. Sayfa numaraları 1'den başlar.
 
@@ -119,8 +132,7 @@ class Document:
         self._fonts, self._styles, self._redraw, self._path, self._sheet = {}, {}, None, path, None
         self._drawn, self._scratch = {}, None      # _drawn: sayfa -> görünümü kayıtlı notu var mı
         with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - 2048))
-            self.truncated = b"%%EOF" not in f.read()       # PDFium yarım inmiş dosyayı da sessizce onarır
+            self.truncated = not has_eof(f)
 
     @_guarded
     def __len__(self):
@@ -350,7 +362,25 @@ class Document:
 
     @_guarded
     def save_visible(self, path):
-        """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner."""
+        """Sayfa kutusu görünen alana indirilmiş kopya yazar; hiçbir sayfa kesilmemişse yazmaz ve False döner.
+        Hedef kaynak dosyanın kendisiyse ValueError yükseltir."""
+        source = os.stat(self._path)
+
+        def check(target):
+            if os.path.samestat(source, target):
+                raise ValueError("kopya kaynak PDF'in üzerine yazılamaz")
+
+        is_path = isinstance(path, (str, os.PathLike))
+        if is_path:
+            try:
+                check(os.stat(path))
+            except FileNotFoundError:
+                pass
+        else:
+            try:
+                check(os.fstat(path.fileno()))
+            except (AttributeError, io.UnsupportedOperation):      # BytesIO gibi bellekteki akışlar
+                pass
         cropped, copy = False, pdfium.PdfDocument(self._path)       # okunan sayfalar bellekte değişmiştir
         try:
             for index in range(len(copy)):
@@ -374,7 +404,14 @@ class Document:
                     page.set_mediabox(*box)
                     cropped = True
             if cropped:                 # şifreli belgenin kopyası şifresiz yazılır; PDFium kimi kopyada anahtarı yitirir
-                copy.save(path, flags=c.FPDF_REMOVE_SECURITY)
+                if is_path:
+                    # İlk denetimden sonra bağlantı değişmiş olabilir. Dosyayı boşaltmadan açıp kendisini denetle.
+                    with open(path, "ab") as out:
+                        check(os.fstat(out.fileno()))
+                        out.truncate(0)
+                        copy.save(out, flags=c.FPDF_REMOVE_SECURITY)
+                else:
+                    copy.save(path, flags=c.FPDF_REMOVE_SECURITY)
         finally:
             copy.close()
         return cropped
@@ -625,10 +662,22 @@ def _image(obj, view, form):
     (ax, ay), (bx, by) = view.point(left, bottom), view.point(right, top)
     wide = min(max(ax, bx), view.width) - max(min(ax, bx), 0)
     high = min(max(ay, by), view.height) - max(min(ay, by), 0)
+    share = max(0, wide) * max(0, high) / (view.width * view.height or 1)
+    # Aynı çözünürlükteki sıkıştırılmamış taramaların bayt sayısı da aynıdır. PDFium ham veriyi
+    # tek parçada verir. Çok büyük ya da okunamayan görsellerin kimliğini bilinmiyor say.
     w, h = ctypes.c_uint(), ctypes.c_uint()
-    c.FPDFImageObj_GetImagePixelSize(obj, w, h)
-    return (max(0, wide) * max(0, high) / (view.width * view.height or 1),
-            (w.value, h.value, c.FPDFImageObj_GetImageDataRaw(obj, None, 0)))
+    if not c.FPDFImageObj_GetImagePixelSize(obj, w, h) or not w.value or not h.value:
+        return share, None
+    size = c.FPDFImageObj_GetImageDataRaw(obj, None, 0)
+    if not 0 < size <= 32 * 1024 * 1024:
+        return share, None
+    try:
+        data = ctypes.create_string_buffer(size)
+    except MemoryError:
+        return share, None
+    if c.FPDFImageObj_GetImageDataRaw(obj, data, size) != size:
+        return share, None
+    return share, (w.value, h.value, hashlib.sha256(data).hexdigest())
 
 
 def _cuts(pieces):

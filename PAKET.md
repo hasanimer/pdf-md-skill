@@ -39,9 +39,9 @@ with Document("belge.pdf") as doc:
 | `doc.pages(first=1, last=None, grids=False)` | sayfalar, sırayla |
 | `doc.toc()` | yer imleri: `[(düzey, başlık, sayfa)]` |
 | `doc.metadata` | belge bilgileri (`title`, `author`, `producer` …) |
-| `doc.truncated` | dosyanın sonu eksik mi (yarım inmiş olabilir) |
+| `doc.truncated` | son kaydın bitiş işareti (`%%EOF`) eksik mi? Önceki kaydın işareti yeterli sayılmaz |
 | `doc.is_blank(n, margin=0.12)` | sayfanın üstteki ve alttaki %12'lik kuşağı dışında görünen bir şey yok mu; gövdenin ilk satırları da bu kuşağa düşebilir |
-| `doc.save_visible(yol)` | kesilmiş sayfaları görünen alana indirilmiş kopya; kesilmiş sayfa yoksa yazmaz, `False` döner. Açılış parolası istemeyen şifreli belgenin kopyası şifresiz yazılır |
+| `doc.save_visible(yol)` | Görünen alanla sınırlı bir kopya yazar. Kaynak dosyayı gösteren hedefler (bağlantılar dahil) `ValueError` verir. Kesilmiş sayfa yoksa yazmaz, `False` döner. Açılış parolası istemeyen şifreli belgenin kopyası şifresiz yazılır |
 
 `Page` alanları:
 
@@ -50,7 +50,7 @@ with Document("belge.pdf") as doc:
 | `number`, `width`, `height` | sayfa numarası ve punto cinsinden boyutu |
 | `pieces` | aynı taban çizgisinde kesintisiz duran metin parçaları |
 | `rotated` | yatay olmayan metinler |
-| `images` | `[(sayfanın kapladığı oranı, kimliği)]`; aynı görsel her sayfada aynı kimliği taşır, farklı iki görsel de ender olarak aynı kimlikte olabilir |
+| `images` | `[(görselin sayfada kapladığı oran, kimlik)]`. Kimlik, piksel boyutları ve ham görsel verisinin SHA-256 özetinden oluşur. Veri okunamıyorsa veya 32 MiB'ı aşıyorsa kimlik `None` olur. İki `None` değeri görsellerin aynı olduğunu kanıtlamaz |
 | `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
 | `grids` | çizgili tablo sayısı; `grids=True` istenmediyse 0 |
 | `broken` | sayfa bozuk olduğu için okunamadı; metin ve görsel alanları boştur, boyutu A4 varsayılır |
@@ -77,6 +77,8 @@ Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFiu
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
 - Pass `grids=True` to either method to count ruled tables in `page.grids`; otherwise it is 0.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
+- `doc.truncated` checks for the final record's `%%EOF` marker. `doc.save_visible(path)` raises `ValueError` if the destination points to the source PDF, including through a link.
+- `page.images` contains pairs of page coverage and image identity. The identity uses pixel dimensions and a SHA-256 digest of the raw image data. Treat `None` as unknown when the data is unavailable or exceeds 32 MiB.
 - No OCR, no reading order, columns, paragraphs or table cells, no password-protected files. Right-to-left text (Arabic, Hebrew) is not put into reading order. Characters above U+FFFF are skipped when an ActualText tag mixes them with other text.
 - PDFium is not thread-safe. Calls through `pdfmotor` are serialised; use processes for speed.
 

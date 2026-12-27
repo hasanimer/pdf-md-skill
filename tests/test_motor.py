@@ -7,7 +7,7 @@
 Çalıştırma: uv run tests/test_motor.py
 PyMuPDF yalnız örnek PDF'leri çizmek içindir; motor onu kullanmaz.
 """
-import os, pathlib, re, subprocess, sys, tempfile, time, traceback
+import io, os, pathlib, re, subprocess, sys, tempfile, time, traceback
 
 import pymupdf
 
@@ -482,6 +482,40 @@ def test_cropped_page(tmp):
         assert not doc.save_visible(os.path.join(tmp, "gereksiz.pdf"))
 
 
+def test_visible_copy_protects_the_source(tmp):
+    """Kopyayı kaynağın üstüne yazmak bağlantı veya açık dosya üzerinden de mümkün değildir."""
+    def draw(page):
+        page.insert_text((72, 100), f"sayfa {page.number}")
+        page.set_cropbox(pymupdf.Rect(20, 40, 575, 800))
+    source = pathlib.Path(drawn(tmp, draw, pages=3))
+    original = source.read_bytes()
+    hard, link = source.with_name("ayni.pdf"), source.with_name("bag.pdf")
+    hard.hardlink_to(source)
+    targets = [str(source), source, os.path.join(tmp, ".", source.name), hard]
+    try:
+        link.symlink_to(source)
+    except OSError:
+        if os.name != "nt":      # Windows'ta simgesel bağlantı kurmak özel izin gerektirebilir
+            raise
+    else:
+        targets.append(link)
+    with source.open("r+b") as stream, pdfmotor.Document(source) as doc:
+        for target in [*targets, stream]:
+            try:
+                raise AssertionError(doc.save_visible(target))
+            except ValueError as exc:
+                assert "kaynak" in str(exc), exc
+            assert source.read_bytes() == original, target
+        copy, buffer = source.with_name("kopya.pdf"), io.BytesIO()
+        copy.write_bytes(b"x" * 10000)
+        assert doc.save_visible(copy) and doc.save_visible(buffer)
+        assert not buffer.closed and source.read_bytes() == original
+        for data in (copy.read_bytes(), buffer.getvalue()):
+            assert data.rstrip().endswith(b"%%EOF")
+            with pymupdf.open(stream=data, filetype="pdf") as saved:
+                assert [p.get_text().strip() for p in saved] == ["sayfa 0", "sayfa 1", "sayfa 2"]
+
+
 def test_visible_copy_of_an_inherited_box(tmp):
     """Kutular sayfa ağacında yazılıysa ve kesim alanı Letter'sa (PDFium'un varsayılanı) da görünen kopya çıkarılır."""
     def inherit(doc):
@@ -582,6 +616,17 @@ def test_bad_files(tmp):
         assert not doc.truncated
 
 
+def test_last_pdf_record(tmp):
+    """Satır sonları ve PDF boşlukları geçerlidir. Yarım bir ek kayıt uyarı gerektirir."""
+    path = pathlib.Path(drawn(tmp, lambda p: p.insert_text((72, 100), "metin")))
+    complete = path.read_bytes().rstrip()
+    for suffix, truncated in ((b"", False), (b"\r\n \t\x00\f", False), (b" " * 2046, False), (b"\n7 0 obj\n", True),
+                              (b"\nstartxref\n100\n%%EO", True), (b"\n%yorum %%EOF", True)):
+        path.write_bytes(complete + suffix)
+        with pdfmotor.Document(path) as doc:
+            assert doc.truncated == truncated, suffix
+
+
 # ---- karşılaştırma ------------------------------------------------------------------------------------------
 
 LINES = [f"{n}. satırda anlatılan olay {n * 37 % 101} sayılı dosyada {n * n} lira olarak geçmektedir" for n in range(300)]
@@ -590,6 +635,17 @@ LINES = [f"{n}. satırda anlatılan olay {n * 37 % 101} sayılı dosyada {n * n}
 def compared(reference, md, dropped=()):
     by_page = {1: list(dropped)}
     return karsilastir.compare([[(1, "\n".join(reference))]], by_page, karsilastir.clean(md))
+
+
+def test_compare_script_digits():
+    for glyphs in ("⁰¹²³⁴⁵⁶⁷⁸⁹", "₀₁₂₃₄₅₆₇₈₉"):
+        assert karsilastir.clean(glyphs) == glyphs
+        for n, ch in enumerate(glyphs):
+            assert compared([f"A{ch}B"], f"A{n}B")["loss"]
+    assert compared(["H₂O"], "H2O")["loss"]
+    assert compared(["x²"], "x₂")["loss"]
+    assert not compared(["ﬁyat 10² oﬃce I\u0307"], "fiyat 10² office İ")["loss"]
+    assert karsilastir.clean("10²", "²") == "10"
 
 
 def test_compare_finds_exact_place():
@@ -933,6 +989,8 @@ def test_images_and_tables_inside_a_form_object(tmp):
             page.show_pdf_page(pymupdf.Rect(x, y, x + 297.5, y + 421), inner, 0)
     page = first_page(drawn(tmp, four), grids=True)
     assert page.grids == 4 and [round(share, 2) for share, _ in page.images] == [0.25] * 4, (page.grids, page.images)
+    keys = {key for _, key in page.images}
+    assert len(keys) == 1 and isinstance(next(iter(keys))[2], str), keys
 
 
 def test_cut_off_letter_in_the_title(tmp):
