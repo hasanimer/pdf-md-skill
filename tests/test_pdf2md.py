@@ -1265,14 +1265,22 @@ def test_scanned_table_uncertainty(tmp):
         assert result.lines == ["Özet", "Gider 35,00", "ONAY"]
 
 
-def scanned_conversion(files, *opts, tsv=None, pixels=None):
+def scanned_conversion(files, *opts, tsv=None, pixels=None, readings=()):
     sys.path.insert(0, os.path.dirname(SCRIPT))
     import pdf2md, yerel_ocr
     argv = [SCRIPT, "convert", *files[:2], "--ocr", "--tables", *opts]
+    answers = iter(readings)
 
-    def recognize(command, label, image=None):
+    def recognize(command, label, image=None, *, timeout=None):
         if image is None:
             return "tur\n"
+        if "--psm" in command:
+            assert command[-2:] == ["--psm", "6"] and 0 < timeout <= 3
+            assert image.startswith(b"P5\n") and len(image) < 100 * 60
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         assert image.startswith(b"P5\n400 300\n255\n")
         if "tessedit_create_tsv=1" in command:
             return tsv or scanned_words()
@@ -1363,6 +1371,138 @@ def test_scanned_table_report(tmp):
         assert "rapor bozuk" in run("verify", files[2], files[0], ok=False)
 
 
+def test_ocr_numbers_opt_in(tmp):
+    """Ek okuma yalnız istenen taranmış tablolarda yapılır. Eski rapor geçerli kalır."""
+    files = draw_pdf(tmp, "secim", 1, lambda p, n: grey(p, p.rect))
+    for opts in [[], ["--ocr"], ["--tables"]]:
+        out = run("convert", *files[:2], "--ocr-check-numbers", *opts, ok=False)
+        assert "--ocr-check-numbers" in out and "--tables" in out and "Traceback" not in out, out
+        assert not Path(files[2]).exists()
+    text, report = scanned_conversion(files)
+    assert "ocr_number_checks" not in report
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+    checked, newer = scanned_conversion(files, "--ocr-check-numbers", readings=["12,00  TL\n", "35,00"])
+    assert checked == text and report["ocr_blocks"] == newer["ocr_blocks"]
+    assert newer["ocr_number_checks"] == [
+        {"page": 1, "row": r, "column": 3, "status": "match"} for r in (2, 3)]
+    assert report["ocr_low_confidence_cells"] == newer["ocr_low_confidence_cells"]
+
+
+def test_ocr_numbers_disagreement(tmp):
+    """İlk okuma güvenli görünse bile farkı bildir. İki okuma da hatalı olabilir."""
+    files = draw_pdf(tmp, "fark", 1, lambda p, n: grey(p, p.rect))
+    words = scanned_words().replace("12,00", "3900").replace("35,00", "-1.200,50")
+    text, report = scanned_conversion(files, "--ocr-check-numbers", tsv=words, readings=["3500 TL", "1200,50"])
+    assert "| 3900 TL |" in text and "| -1.200,50 |" in text and "3500" not in text
+    assert report["ocr_low_confidence_cells"] == [{"page": 1, "row": 2, "column": 3}]
+    assert report["ocr_number_checks"] == [
+        {"page": 1, "row": 2, "column": 3, "status": "different", "first": "3900 TL", "second": "3500 TL"},
+        {"page": 1, "row": 3, "column": 3, "status": "different", "first": "-1.200,50", "second": "1200,50"}]
+    check = run("verify", files[2], files[0], ok=False)
+    assert "iki OCR okuması farklı" in check and "s. 1 satır 3 sütun 3" in check, check
+    assert "GÖRSEL KONTROL GEREKLİ" in check and "TAM EŞLEŞME" not in check and "3500" not in check
+    message, code = replaced(files, ("3900 TL", "3500 TL"))
+    assert code == 1 and "OCR metni" in message, message
+
+
+def test_ocr_numbers_crop(tmp):
+    """İlk okumanın dışarıda bıraktığı eksi de kırpılır, yan hücre ve çizgiler alınmaz."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import yerel_ocr
+    pixels = scanned_grid()
+    for y in range(190, 193):
+        pixels[y * 400 + 252:y * 400 + 262] = bytes(10)
+        pixels[y * 400 + 222:y * 400 + 232] = bytes(10)
+    pgm = yerel_ocr._cell_image(bytes(pixels), 400, 150, (240, 170, 340, 230), (280, 185, 315, 195))
+    header, size, scale, crop = pgm.split(b"\n", 3)
+    w, h = map(int, size.split())
+    assert header == b"P5" and scale == b"255" and len(crop) == w * h
+    assert w >= 315 - 252 and h >= 10 and crop.count(0) == 30
+
+
+def test_ocr_numbers_unreadable(tmp):
+    """Ek okuma zaman aşımında ya da boşsa ilk metin ve inceleme gereği korunur."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md, yerel_ocr
+    files = draw_pdf(tmp, "okunamadi", 1, lambda p, n: grey(p, p.rect))
+    doc = pdf2md.open_pdf(files[0])
+    with patch.object(pdf2md, "open_pdf", return_value=doc), patch.object(doc, "close", wraps=doc.close) as close:
+        text, report = scanned_conversion(files, "--ocr-check-numbers", readings=[yerel_ocr.OcrError("süre"), "\n"])
+        close.assert_called_once()
+    assert "12,00 TL" in text and "35,00" in text
+    assert [c["status"] for c in report["ocr_number_checks"]] == ["unreadable", "unreadable"]
+    assert "ikinci okuma yapılamadı" in run("verify", files[2], files[0], ok=False)
+
+
+def test_prepare_closes_failed_input(tmp):
+    """Hazırlık yarıda kalsa bile kaynak dosyayı serbest bırak."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    pdf, out, md = draw_pdf(tmp, "kapat", 1, lambda p, n: grey(p, p.rect))
+    for command in (["probe", pdf], ["convert", pdf, out, "--ocr"]):
+        doc = pdf2md.open_pdf(pdf)
+        with patch.object(sys, "argv", [SCRIPT, *command, "--start-page", "2"]), \
+                patch.object(pdf2md, "open_pdf", return_value=doc), patch.object(doc, "close", wraps=doc.close) as close:
+            try:
+                pdf2md.main()
+                raise AssertionError("geçersiz sayfa aralığı kabul edildi")
+            except SystemExit as exc:
+                assert "sayfa aralığı geçersiz" in str(exc), exc
+            close.assert_called_once()
+    assert not os.path.exists(md)
+
+
+def test_ocr_numbers_limits(tmp):
+    """Önce düşük güvenli hücreye bak. İki sınıra da uy, atlananları açıkça bildir."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import yerel_ocr
+    files = draw_pdf(tmp, "sinir", 1, lambda p, n: grey(p, p.rect))
+    words = scanned_words().replace("\t72\t", "\t95\t").replace("\t96\t35,00", "\t60\t10²")
+    with patch.object(yerel_ocr, "_MAX_CHECKS", 1):
+        text, report = scanned_conversion(files, "--ocr-check-numbers", tsv=words, readings=["102"])
+    assert "10²" in text and [c["status"] for c in report["ocr_number_checks"]] == ["skipped", "different"]
+    assert "ikinci okuma atlandı" in run("verify", files[2], files[0], ok=False)
+    with patch.object(yerel_ocr, "_CHECK_SECONDS", 0):
+        _, report = scanned_conversion(files, "--ocr-check-numbers")
+    assert [c["status"] for c in report["ocr_number_checks"]] == ["skipped", "skipped"]
+
+
+def test_ocr_numbers_fallback(tmp):
+    """Düz metne dönülürse hücreleri yeniden okuma, çıkarılmış satırları rapora ekleme."""
+    files = draw_pdf(tmp, "duz", 1, lambda p, n: grey(p, p.rect))
+    text, report = scanned_conversion(files, "--ocr-check-numbers", "--drop", "Gider")
+    assert "Gider" not in text and "35,00" not in json.dumps(report)
+    assert report["ocr_number_checks"] == [] and report["table_fallback_pages"] == [1]
+    _, report = scanned_conversion(files, "--ocr-check-numbers", tsv="eksik")
+    assert report["ocr_number_checks"] == [] and report["table_fallback_pages"] == [1]
+
+
+def test_ocr_numbers_selected_pages(tmp):
+    """Satır --keep ile korununca yalnız seçili sayfaların hücrelerini kendi konumlarıyla denetle."""
+    files = draw_pdf(tmp, "secili", 3, lambda p, n: grey(p, p.rect))
+    text, report = scanned_conversion(files, "--ocr-check-numbers", "--start-page", "2", "--page-markers",
+                                      "--drop", "Gider", "--keep", "Gider",
+                                      readings=["12,00 TL", "35,00", "12,00 TL", "39,00"])
+    assert text.count("| Gider |  | 35,00 |") == 2 and "39,00" not in text
+    assert [(c["page"], c["row"], c["column"], c["status"]) for c in report["ocr_number_checks"]] == [
+        (2, 2, 3, "match"), (2, 3, 3, "match"), (3, 2, 3, "match"), (3, 3, 3, "different")]
+    message = run("verify", files[2], files[0], ok=False)
+    assert "s. 3 satır 3 sütun 3" in message and "GÖRSEL KONTROL GEREKLİ" in message, message
+
+
+def test_ocr_numbers_invalid_report(tmp):
+    files = draw_pdf(tmp, "bozuk", 1, lambda p, n: grey(p, p.rect))
+    _, report = scanned_conversion(files, "--ocr-check-numbers", readings=["12,00 TL", "39,00"])
+    diff = report["ocr_number_checks"][1]
+    for bad in (None, [diff, diff], [{}], [None], [dict(diff, row=True)], [dict(diff, page=2)],
+                [dict(diff, column=0)], [dict(diff, status="unknown")], [dict(diff, status="match")],
+                [dict(diff, first="")], [dict(diff, second=39)], [dict(diff, second=diff["first"])]):
+        report["ocr_number_checks"] = bad
+        Path(files[2][:-3] + ".rapor.json").write_text(json.dumps(report), encoding="utf-8")
+        message = run("verify", files[2], files[0], ok=False)
+        assert "rapor bozuk" in message and "Traceback" not in message, message
+
+
 def test_local_ocr_real_table(tmp):
     """Gerçek Tesseract, çizgileri de yazıları da yalnız resimde olan bir tabloyu okur."""
     with pymupdf.open() as src:
@@ -1383,6 +1523,11 @@ def test_local_ocr_real_table(tmp):
     assert "1 Markdown tablosu" in result and "| Gider |  | 38,60 |" in md, (result, md)
     assert md.index("Hesap") < md.index("| --- |") < md.index("123") < md.index("Belge"), md
     assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+    result, checked = converted(files, "--ocr", "--tables", "--ocr-check-numbers")
+    assert md == checked and "Sayı kontrolü" in result, result
+    checks = json.loads(read(files[2][:-3] + ".rapor.json"))["ocr_number_checks"]
+    assert {(c["row"], c["column"]) for c in checks} == {(2, 2), (2, 3), (3, 3)}, checks
+    assert all(c["status"] in ("match", "different") for c in checks), checks
 
 
 def test_local_ocr_mixed(tmp):
@@ -1479,7 +1624,7 @@ def test_local_ocr_pure(tmp):
     sample = yerel_ocr.PageText(["Tutar 1250 TL"])
     with patch.object(sys, "argv", argv), patch.object(yerel_ocr, "recognize", return_value=[(2, sample)]) as mock:
         pdf2md.main()
-        mock.assert_called_once_with(pdf, [2], "tur", tables=False)
+        mock.assert_called_once_with(pdf, [2], "tur", tables=False, check_numbers=False)
     check = run("verify", md, pdf, ok=False)
     assert "GÖRSEL KONTROL GEREKLİ" in check and "TAM EŞLEŞME" not in check, check
     check, code = replaced(files, (read(md).split("\n\n")[-1], ""))
@@ -1516,7 +1661,7 @@ def test_local_ocr_short_text(tmp):
     with patch.object(sys, "argv", [SCRIPT, "convert", pdf, out, "--ocr"]), \
             patch.object(yerel_ocr, "recognize", return_value=[(2, sample)]) as mock:
         pdf2md.main()
-        mock.assert_called_once_with(pdf, [2], "tur", tables=False)
+        mock.assert_called_once_with(pdf, [2], "tur", tables=False, check_numbers=False)
     assert "EVET" in read(md) and "Tutar 1250 TL" in read(md)
 
 

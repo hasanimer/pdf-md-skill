@@ -171,6 +171,7 @@ Sık gereken seçenekler:
 | `--ocr` | Tarama olarak algılanan sayfaları Türkçe okur |
 | `--ocr-lang tur+eng` | `--ocr` ile Türkçe ve İngilizceyi birlikte kullanır. İki dil paketi de kurulu olmalı |
 | `--tables` | Tam çizgili basit tabloların satır ve sütunlarını korur. Taramalarda `--ocr` da ekleyin |
+| `--ocr-check-numbers` | `--ocr --tables` ile taranmış tablolarda rakam içeren hücreleri ayrı ayrı yeniden okur ve farkları raporlar |
 | `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
 | `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
 | `--headings "16b=1,13b=2,22b=0"` | Yanlış seçilen başlık düzeyini düzeltir: 16 punto kalın 1. düzey, 13 punto kalın 2. düzey, 22 punto kalın başlık değil |
@@ -192,13 +193,23 @@ uv run scripts/pdf2md.py convert belge.pdf belge-md --ocr --tables --page-marker
 uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 ```
 
-**Taramalar.** `--ocr` yalnız seçilen aralıktaki tarama adaylarını okur. Normal metni ve mevcut OCR katmanını korur. Tek tük görünmez harf içeren taramaları yeniden okuyabilir. Yeni metni `<!-- OCR s. 2 -->` ve `<!-- /OCR -->` arasında satır satır yazar. Sayfadaki damga gibi kısa metinleri de korur. Birebir aynı satırı iki kez yazmaz, farklı okunan bir damga tekrarlanabilir. Boş sonuçları sayfa numarasıyla bildirir. Tesseract veya dil paketi eksikse ya da işlem hata verirse çıktı yazmaz.
+**Taramalar.** `--ocr` yalnız seçilen aralıktaki tarama adaylarını okur. Normal metni ve mevcut OCR katmanını korur. Tek tük görünmez harf içeren taramaları yeniden okuyabilir. Yeni metni `<!-- OCR s. 2 -->` ve `<!-- /OCR -->` arasında satır satır yazar. Sayfadaki damga gibi kısa metinleri de korur. Birebir aynı satırı iki kez yazmaz, farklı okunan bir damga tekrarlanabilir. Boş sonuçları sayfa numarasıyla bildirir. Tesseract veya dil paketi eksikse ya da sayfanın ilk okuması hata verirse çıktı yazmaz.
 
 `verify` rapordaki sayfa ve içerik özetiyle OCR bloklarının değişip değişmediğini kontrol eder. Harflerin doğru tanındığını bu şekilde doğrulayamaz. Karma belgede yalnız PDF'in kendi metin katmanını karşılaştırır ve OCR kullanılan çıktıya `TAM EŞLEŞME` vermez. Karşılaştırılabilir metin kalmadıysa `GÖRSEL KONTROL GEREKLİ` yazar ve 1 koduyla çıkar. Rapordaki `ocr_pages` mevcut görünmez katmanı, `ocr_blocks` yeni okunan sayfaları belirtir.
 
 **Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan tam ızgaraları işler. İlk satırı başlık yapar, boş hücreleri korur ve hücredeki `|` işaretini `\|` olarak yazar. Çok satırlı hücrelerde satırları boşlukla birleştirir.
 
 **Taranmış tablo.** `--ocr --tables` birlikte kullanıldığında betik, tarama sayfasında tek bir tablo arar. Yatay ve dikey çizgiler koyu ve kesintisiz olmalı. Eğik sayfalar, çok küçük hücreler, birleşik hücreler ve birden çok tablo desteklenmez. Sözcük bir hücreye tam sığmıyorsa veya boş görünen hücrede belirgin iz varsa betik düz OCR metnine döner. Silik ya da çizgisiz tablolar hiç algılanmayabilir.
+
+**Sayıları ikinci kez okutmak için** dönüştürme komutuna `--ocr-check-numbers` ekleyin.
+
+```bash
+uv run scripts/pdf2md.py convert belge.pdf belge-md --ocr --tables --ocr-check-numbers
+```
+
+Betik ilk okumada en az bir rakam bulunan hücrelerin görüntüsünü yerel Tesseract ile yeniden okur. Birim ve noktalama işaretleri dahil tüm hücre metnini karşılaştırır. Art arda gelen boşlukları tek boşluk sayar. Örneğin ilk okuma `3900`, ikinci okuma `3500` ise Markdown'da `3900` kalır. İki değer de rapora girer. Hangisinin doğru olduğunu PDF görüntüsünden kontrol edin.
+
+Ek işlem önce düşük güvenli hücrelere bakar. Sayfa başına en fazla 64 hücreyi dener. Süre sınırı hücre başına 3 saniye, sayfa başına 10 saniyedir. İlk okumada hiç rakam bulunmayan hücreler ve düz metne dönen tablolar kontrol edilmez. `verify` rapordaki uyarıları tekrar gösterir. Yeni bir OCR okuması yapmaz.
 
 **Neleri kontrol etmeli?** Özellikle boş hücreleri, tarihleri ve tutarları sayfa görüntüsüyle karşılaştırın. `verify` metin katmanındaki tabloyu PDF ile karşılaştırır. Hücreler sonradan kaydırılırsa içerik aynı kalsa bile `BAŞARISIZ` sonucu verebilir. Taranmış tablo OCR bloğunun parçasıdır. Değiştirilen blok doğrulamayı durdurur. İlk tanıma sırasındaki bir rakam hatasını bu kontrol yakalayamaz.
 
@@ -208,6 +219,7 @@ uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 | `tables` | PDF'in metin katmanından gelen tabloların sayfaları ve içerik özetleri |
 | `ocr_table_pages` | Taranmış görüntüden tablo çıkarılan sayfalar |
 | `ocr_low_confidence_cells` | En az bir sözcük için Tesseract güven puanı 80'in altında olan hücreler. Sayfa, satır ve sütun 1'den başlar. Başlık ilk satırdır. Yüksek puan da doğruluk garantisi vermez |
+| `ocr_number_checks` | Yalnızca `--ocr-check-numbers` ile yazılır. Her kayıtta sayfa, satır, sütun ve `status` bulunur. `different` iki okumanın farklı olduğunu gösterir ve her iki metni de içerir (`first`, `second`). `match` iki okumanın aynı olduğunu, `unreadable` ikinci okumanın başarısız olduğunu, `skipped` sınıra ulaşıldığını belirtir. İki okuma da aynı hatayı yapabilir |
 | `table_fallback_pages` | Tablo adayı bulunduğu hâlde düz metin olarak işlenen sayfalar |
 
 `--raw-text` ile `--tables` veya `--ocr` birlikte kullanılamaz.
@@ -328,6 +340,8 @@ uv run scripts/pdf2md.py verify output/document.md document.pdf
 `probe` assesses suitability for the default conversion. For scans, install Tesseract and the relevant language data. Run `tesseract --list-langs` to check availability. The default is Turkish (`tur`). For English, add `--ocr --ocr-lang eng` to the conversion command. Only pages detected as scans are sent to local Tesseract.
 
 Use `--tables` for simple vector grids. Use `--ocr --tables` for a single scanned grid per page with dark, continuous horizontal and vertical rules. The first row becomes the header. Empty cells retain their positions. Check `ocr_low_confidence_cells` in the report for cells containing a word with a confidence score below 80. Page, row and column numbers start at 1, including the header row. Check all amounts against the image, even those with high scores. Neither option can be combined with `--raw-text`.
+
+Add `--ocr-check-numbers` to `--ocr --tables` to reread scanned cells containing digits. Markdown keeps the first reading. Review `ocr_number_checks` for differences (`different`, with both readings), failed attempts (`unreadable`) and cells beyond the time or count limit (`skipped`). Low-confidence cells take priority. Each page gets up to 64 attempts and 10 seconds, with a 3-second limit per cell. Both readings can make the same mistake even when the status is `match`.
 
 `verify` reports the following verdicts.
 

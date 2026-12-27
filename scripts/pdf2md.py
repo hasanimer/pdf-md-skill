@@ -872,7 +872,7 @@ def ocr_content(result, native, keep_rx, drop_rx):
     return prose(extra), False
 
 
-def add_ocr(path, lang, pages, info, scanned, kept, keep_rx, drop_rx, tables, fallback):
+def add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback):
     """Görüntüyü ayrı bir blokta tut. Damga gibi kısa metinler kaynak katmanından da doğrulanabilsin."""
     from yerel_ocr import OcrError, recognize
 
@@ -880,7 +880,8 @@ def add_ocr(path, lang, pages, info, scanned, kept, keep_rx, drop_rx, tables, fa
         return scanned, kept
     additions = {}
     try:
-        for number, result in recognize(path, scanned, lang, tables=tables):
+        for number, result in recognize(args.pdf, scanned, args.ocr_lang or "tur", tables=args.tables,
+                                        check_numbers=args.ocr_check_numbers):
             native = collections.Counter(" ".join(ln["text"].split()) for ln in pages[number - info[0]["no"]])
             text, formatted = ocr_content(result, native, keep_rx, drop_rx)
             if result.candidate and not formatted:
@@ -889,6 +890,10 @@ def add_ocr(path, lang, pages, info, scanned, kept, keep_rx, drop_rx, tables, fa
                 additions[number] = standalone(number, "ocr", f"<!-- OCR s. {number} -->\n{text}\n<!-- /OCR -->")
                 if formatted:
                     additions[number]["block"]["ocr_table"] = result.uncertain
+                    if result.read_numbers is not None:
+                        additions[number]["block"]["number_checks"] = result.read_numbers()
+            # Sonraki sayfayı açmadan önce bu sayfanın görüntüsünü serbest bırak.
+            result.read_numbers = None
     except OcrError as exc:
         die(str(exc))
     by_page = collections.defaultdict(list)
@@ -1216,12 +1221,27 @@ def valid_report(report):
     if not isinstance(scanned_tables, list) or not all(map(in_range, scanned_tables)) \
             or scanned_tables != sorted(set(scanned_tables)) or not set(scanned_tables).issubset(recognized):
         return False
-    uncertain = report.get("ocr_low_confidence_cells", [])
     table_pages = set(scanned_tables)
-    if not isinstance(uncertain, list) or any(
-            not isinstance(cell, dict) or not in_range(cell.get("page")) or cell["page"] not in table_pages
-            or any(type(cell.get(k)) is not int or cell[k] < 1 for k in ("row", "column")) for cell in uncertain):
-        return False
+    for key in ("ocr_low_confidence_cells", "ocr_number_checks"):
+        cells = report.get(key, [])
+        if not isinstance(cells, list):
+            return False
+        seen = set()
+        for cell in cells:
+            if (not isinstance(cell, dict) or not in_range(cell.get("page")) or cell["page"] not in table_pages
+                    or any(type(cell.get(k)) is not int or cell[k] < 1 for k in ("row", "column"))):
+                return False
+            pos = cell["page"], cell["row"], cell["column"]
+            if pos in seen:
+                return False
+            seen.add(pos)
+            if key == "ocr_number_checks":
+                if cell.get("status") == "different":
+                    if (not all(isinstance(cell.get(k), str) and cell[k].strip() for k in ("first", "second"))
+                            or cell["first"] == cell["second"]):
+                        return False
+                elif cell.get("status") not in ("match", "unreadable", "skipped") or "first" in cell or "second" in cell:
+                    return False
     for key, kinds in (("dropped", ("kenar", "drop", "icindekiler", "dondurulmus")), ("doubled", ("cift",))):
         lines = report.get(key)
         if not isinstance(lines, list):
@@ -1443,8 +1463,7 @@ def compile_all(patterns, option):
     return out
 
 
-def prepare(args):
-    doc = open_pdf(args.pdf)
+def prepare(args, doc):
     npages = len(doc)
     first, last = (given if given is not None else usual for given, usual in ((args.start_page, 1), (args.end_page, npages)))
     if not 1 <= first <= last <= npages:
@@ -1504,9 +1523,8 @@ def prepare(args):
             own[ln["page"]] += len(ln["text"])
     scanned, blank = image_only(doc, info, own)
     if getattr(args, "ocr", False):
-        scanned, kept = add_ocr(args.pdf, args.ocr_lang or "tur", pages, info, scanned, kept, keep_rx, drop_rx,
-                                args.tables, fallback)
-    return {"doc": doc, "npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
+        scanned, kept = add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback)
+    return {"npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
             "doubled": doubled(pages), "table_fallback": sorted(set(fallback)),
             "suspects": suspects, "multicol": [page["no"] for page in info if page["multicol"]], "imageonly": scanned,
             "blank": blank, "broken": [page["no"] for page in info if page["broken"]], "ocr": [page["no"] for page in info if page["hidden"] > 0.5], "body": body, "toc": toc,
@@ -1550,14 +1568,16 @@ def dropped_summary(dropped, kinds, limit=6):
 # ---------------------------------------------------------------- probe
 
 def cmd_probe(args):
-    st = prepare(args)
-    doc, lines, geo, span = st["doc"], st["lines"], st["geo"], st["last"] - st["first"] + 1
-    meta = doc.metadata
+    with open_pdf(args.pdf) as doc:
+        st = prepare(args, doc)
+        meta, truncated = doc.metadata, doc.truncated
+        span = st["last"] - st["first"] + 1
+        sample = sorted({st["first"] + round(i * (span - 1) / 14) for i in range(15)})  # iki uç da dahil
+        looked = [doc.page(p, grids=True) for p in sample]
+    lines, geo = st["lines"], st["geo"]
     chars = collections.Counter()
     for ln in lines:
         chars[ln["page"]] += len(ln["text"])
-    sample = sorted({st["first"] + round(i * (span - 1) / 14) for i in range(15)})       # iki uç da dahil
-    looked = [doc.page(p, grids=True) for p in sample]
     images, tables = sum(len(p.images) for p in looked), sum(p.grids for p in looked)
     toc, drops = st["toc"], st["dropped"]
     toc_pages = sorted({d["p"] for d in drops if d["k"] == "icindekiler"})
@@ -1596,7 +1616,7 @@ def cmd_probe(args):
         warns.append(f"{'KISMEN TARANMIŞ' if big else 'kısmen taranmış'}: s. {page_list(io)} yalnız görsel; "
                      "bu sayfaların metni --ocr olmadan aktarılmaz")
         blocking = blocking or big
-    if doc.truncated:
+    if truncated:
         warns.append("HASARLI: dosyanın sonu eksik (yarım inmiş olabilir); yeniden indir")
         blocking = True
     if st["broken"]:
@@ -1641,19 +1661,37 @@ def cmd_probe(args):
 # ---------------------------------------------------------------- convert
 
 def warn_ocr_cells(report):
-    if uncertain := report.get("ocr_low_confidence_cells"):
-        examples = ", ".join(f"s. {u['page']} satır {u['row']} sütun {u['column']}" for u in uncertain[:5])
-        print(f"UYARI        : {len(uncertain)} hücrede OCR güveni düşük ({examples}). "
-              "Tüm konumlar raporda ocr_low_confidence_cells alanında.")
+    def warn(cells, message, field):
+        if cells:
+            examples = ", ".join(f"s. {u['page']} satır {u['row']} sütun {u['column']}" for u in cells[:5])
+            print(f"UYARI        : {len(cells)} hücrede {message} ({examples}). Ayrıntılar raporda {field} alanında.")
+
+    warn(report.get("ocr_low_confidence_cells"), "OCR güveni düşük", "ocr_low_confidence_cells")
+    if "ocr_number_checks" in report:
+        checks = report["ocr_number_checks"]
+        if not checks:
+            print("Sayı kontrolü: Taranmış tablo içinde kontrol edilecek rakamlı hücre bulunamadı.")
+            return
+        matches = sum(c["status"] == "match" for c in checks)
+        print(f"Sayı kontrolü: {len(checks)} hücrenin {matches} tanesinde iki okuma aynı. "
+              "İlk okuma korundu. Değerleri PDF görüntüsünden denetle.")
+        for status, message in (("different", "iki OCR okuması farklı"), ("unreadable", "ikinci okuma yapılamadı"),
+                                ("skipped", "süre veya hücre sınırı nedeniyle ikinci okuma atlandı")):
+            warn([c for c in checks if c["status"] == status], message, "ocr_number_checks")
 
 
 def cmd_convert(args):
     if args.ocr_lang is not None and not args.ocr:
         die("--ocr-lang için --ocr seçeneğini de ver.")
+    if args.ocr_check_numbers and not (args.ocr and args.tables):
+        die("--ocr-check-numbers için --ocr ve --tables seçeneklerini birlikte ver.")
     if args.raw_text and (args.ocr or args.tables):
         die("--raw-text ile --ocr veya --tables birlikte kullanılamaz.")
     stamp = pdf_stamp(args.pdf)
-    st = prepare(args)
+    with open_pdf(args.pdf) as doc:
+        st = prepare(args, doc)
+        title = args.title or doc.metadata.get("title")
+        truncated = doc.truncated
     geo = st["geo"]
     mode = pick_para_mode(geo) if args.para_mode == "auto" else args.para_mode
     opts = {"raw": args.raw_text, "strip_colon": args.strip_colon, "dehyphenate": args.dehyphenate,
@@ -1670,7 +1708,7 @@ def cmd_convert(args):
     base = os.path.splitext(os.path.basename(args.pdf))[0]
     if args.split_level and base.casefold() == "00-icindekiler":
         die("--split-level dizini 00-icindekiler.md adıyla yazar, PDF'in ana çıktısı da bu adı alırdı; PDF'i yeniden adlandır.")
-    title = " ".join((args.title or st["doc"].metadata.get("title") or base).split())
+    title = " ".join((title or base).split())
     front = (f"---\ntitle: {json.dumps(title, ensure_ascii=False)}\n"
              f"kaynak: {json.dumps(os.path.basename(args.pdf), ensure_ascii=False)}\nsayfa: {st['npages']}\n---\n\n")
     md_path = os.path.join(args.outdir, base + ".md")
@@ -1692,7 +1730,7 @@ def cmd_convert(args):
               "heading_map": {fmt_key(k): v for k, v in st["hmap"].items()}, "para_mode": mode,
               "raw_text": args.raw_text, "colons": {text: ends for text, ends in colons.items() if any(ends)},
               "dehyphenate": args.dehyphenate, "image_only_pages": st["imageonly"], "broken_pages": st["broken"],
-              "ocr_pages": st["ocr"], "truncated": st["doc"].truncated,
+              "ocr_pages": st["ocr"], "truncated": truncated,
               "multicolumn_pages": st["multicol"],
               "counts": {"headings": {str(k): v for k, v in sorted(levels.items()) if k},
                          "paragraphs": levels[0] - len(tables), "list_items": sum(b["li"] for b in blocks),
@@ -1711,6 +1749,9 @@ def cmd_convert(args):
             report["ocr_table_pages"] = [b["page"] for b in scanned_tables]
             report["ocr_low_confidence_cells"] = [{"page": b["page"], "row": r, "column": c}
                                                   for b in scanned_tables for r, c in b["ocr_table"]]
+            if args.ocr_check_numbers:
+                report["ocr_number_checks"] = [{"page": b["page"], **check}
+                                               for b in scanned_tables for check in b["number_checks"]]
     if nfiles:
         report["index_sha256"] = output_sha256(files["00-icindekiler.md"])
         report["section_sha256"] = {name: output_sha256(text) for name, text in files.items() if name.startswith("bolumler/")}
@@ -1747,7 +1788,7 @@ def cmd_convert(args):
     for kinds, label in ((("kenar",), "üst/altbilgi"), (("drop",), "--drop")):
         if any(d["k"] in kinds for d in drops):
             print(f"  {label}: {dropped_summary(drops, kinds)}")
-    if st["doc"].truncated:
+    if truncated:
         print("UYARI        : dosyanın sonu eksik (yarım inmiş olabilir); metin de eksik olabilir")
     if st["imageonly"]:
         reason = "OCR ile ek metin alınamadı" if args.ocr else "metinleri aktarılmadı (OCR gerekir)"
@@ -2164,6 +2205,8 @@ def main():
     c.add_argument("--ocr", action="store_true", help="taranmış sayfaları yerel Tesseract ile oku")
     c.add_argument("--ocr-lang", help="--ocr dili (varsayılan tur, ör. tur+eng)")
     c.add_argument("--tables", action="store_true", help="basit çizgili tabloları aktar, taramalar için --ocr da ekle")
+    c.add_argument("--ocr-check-numbers", action="store_true",
+                   help="--ocr --tables ile taranmış tablolarda rakam içeren hücreleri yeniden oku ve farkları bildir")
     c.add_argument("--title", help="ön maddeye yazılacak başlık")
     c.set_defaults(fn=cmd_convert)
     v = sub.add_parser("verify", help="çıktıyı PDF metniyle karşılaştır")

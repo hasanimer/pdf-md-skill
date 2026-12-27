@@ -55,6 +55,7 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 |---|---|
 | `--ocr` | Türkçe tarama adaylarını yerel Tesseract ile okumak için. Gerekirse `--ocr-lang eng` veya `--ocr-lang tur+eng` ekle |
 | `--tables` | Basit çizgili tablolar için. `--ocr` ile birlikte taranmış sayfa başına tek bir tabloyu da işler. Yatay ve dikey çizgiler koyu ve kesintisiz olmalı |
+| `--ocr-check-numbers` | Taranmış tablodaki tutarları, tarihleri ve kodları yeniden okutmak için `--ocr --tables` ile kullan. İlk okumada rakam görülen hücrelere uygulanır |
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
 | `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (sayfanın başladığı yere, paragrafın içinde de olsa `<!-- s. N -->` ekler) |
@@ -75,6 +76,7 @@ Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar at
 
 - `GÖRSEL KONTROL GEREKLİ` ve çıkış kodu 1, OCR yazısını doğrulayacak bağımsız metin bulunmadığını bildirir. Karma belgede karşılaştırma yalnız PDF'in kendi metnini kapsar. Yeni OCR bloklarında `verify` yalnız bütünlüğü kontrol eder. Özellikle sayıları, isimleri ve tarihleri görüntüden denetle, kontrol edemediklerini belirt.
 - `ocr_table_pages` taramadan çıkarılan tabloları gösterir. Önce `ocr_low_confidence_cells` içindeki hücreleri PDF görüntüsüyle karşılaştır. Satır ve sütun 1'den başlar, başlık ilk satırdır. Liste boş olsa da tutarları ve boş hücrelerin yerini denetle.
+- `ocr_number_checks` varsa `different` kayıtlarındaki iki okumayı (`first`, `second`) görüntüyle karşılaştır. Markdown ilk okumayı korur. İkinci okumayı otomatik olarak doğru sayma. `unreadable` ve `skipped` hücrelerini elle denetle. `match` iki okumanın aynı olduğunu gösterir, ikisi de yanılabilir.
 - Tablo sonradan değiştiyse fark oranı sıfır olsa bile hücreleri PDF'ten kontrol et. `TAM EŞLEŞME` de ilk dönüşümde hücrelerin doğru yerleştiğini kanıtlamaz. Düz metne dönen tablo adaylarını `table_fallback_pages` alanında bulabilirsin.
 
 - Rapor eski, bozuk veya PDF'in içerik özetiyle uyumsuzsa kaynak dosyayı kontrol et. Doğru PDF'i yeni bir klasöre dönüştür ve yeni raporla doğrula.
