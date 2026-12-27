@@ -1,6 +1,6 @@
 # pdf-md
 
-[![test](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml) [![lisans: MIT](https://img.shields.io/badge/lisans-MIT-blue.svg)](LICENSE)
+[![test](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml) [![PyPI](https://img.shields.io/pypi/v/pdfmotor)](https://pypi.org/project/pdfmotor/) [![lisans: MIT](https://img.shields.io/badge/lisans-MIT-blue.svg)](LICENSE)
 
 **Doğrulanabilir PDF → Markdown dönüştürücü.** `convert` komutu PDF'in metnini Markdown'a, yani başlıkları `#` ile işaretlenmiş düz metne çevirir. Ayrı bir komut olan `verify` bu metni kaynak PDF'le karakter karakter karşılaştırır ve farkları sayfasıyla gösterir.
 
@@ -134,10 +134,10 @@ Kurulumdan sonra yeni bir terminal açın; açık olan terminal `uv` komutunu bu
 Kendi Python programınızda PDF'ten konumlu ve stilli metin okumak için:
 
 ```bash
-pip install git+https://github.com/hasanimer/pdf-md-skill
+pip install pdfmotor
 ```
 
-**`pdfmotor` paketi yalnız metin çıkarma motorunu içerir.** Markdown dönüştürücü, `verify` ve komut satırı aracı bu pakette yoktur; onlar için depoyu indirin. İşlevleri ve sınırları [PAKET.md](PAKET.md) dosyasındadır. Oradaki `pip install pdfmotor` komutu paket PyPI'a yüklenince çalışacak; şimdilik yukarıdaki komutu kullanın.
+**`pdfmotor` paketi yalnız metin çıkarma motorunu içerir.** Markdown dönüştürücü, `verify` ve komut satırı aracı bu pakette yoktur; onlar için depoyu indirin. İşlevleri ve sınırları [PAKET.md](PAKET.md) dosyasındadır.
 
 ### Claude Code ile (isteğe bağlı)
 
@@ -290,10 +290,10 @@ Keep `document.rapor.json` next to the Markdown: without it, the headers dropped
 ### Engine only: `pdfmotor`
 
 ```bash
-pip install git+https://github.com/hasanimer/pdf-md-skill
+pip install pdfmotor
 ```
 
-**The `pdfmotor` package contains only the text extraction engine**, for use in your own Python code. The Markdown converter, the verification and the command-line tool are not in it. See [PAKET.md](PAKET.md#english); the `pip install pdfmotor` command there will work once the package is on PyPI.
+**The `pdfmotor` package contains only the text extraction engine**, for use in your own Python code. The Markdown converter, the verification and the command-line tool are not in it. See [PAKET.md](PAKET.md#english).
 
 ### Claude Code (optional)
 
