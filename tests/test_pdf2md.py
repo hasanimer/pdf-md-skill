@@ -3283,9 +3283,13 @@ if __name__ == "__main__":
             subprocess.run(["tesseract", "--list-langs"], capture_output=True, timeout=10).stdout.decode(errors="replace").splitlines()):
         for name in real_ocr:
             print(f"ATLANDI {name} (Tesseract ve tur dil paketi gerekir)")
-            tests.remove(name)
-    with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-        results = list(pool.map(run_test, tests))
+        real_ocr = []
+    # Hücrelerin ikinci okuması süreyle sınırlı. Gerçek OCR testlerini diğer işlemlerle yarıştırma.
+    results = [run_test(name) for name in real_ocr]
+    others = [name for name in tests if not name.startswith("test_local_ocr_real")]
+    if others:
+        with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+            results.extend(pool.map(run_test, others))
     for name, error in results:
         print(f"KALDI  {name}\n{error}" if error else f"GEÇTİ  {name}")
     sys.exit(1 if any(error for _, error in results) else 0)
