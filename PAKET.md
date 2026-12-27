@@ -52,7 +52,9 @@ with Document("belge.pdf") as doc:
 | `rotated` | yatay olmayan metinler |
 | `images` | `[(görselin sayfada kapladığı oran, kimlik)]`. Kimlik, piksel boyutları ve ham görsel verisinin SHA-256 özetinden oluşur. Veri okunamıyorsa veya 32 MiB'ı aşıyorsa kimlik `None` olur. İki `None` değeri görsellerin aynı olduğunu kanıtlamaz |
 | `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
-| `grids` | çizgili tablo sayısı; `grids=True` istenmediyse 0 |
+| `grids` | çizgili tablo adayı sayısı. `grids=True` istenmediyse 0 |
+| `grid_bounds` | adayların dış sınırları `[(x0, y0, x1, y1), ...]`. Birleşik hücreli tabloları da kapsayabilir |
+| `grid_boxes` | tam ızgaralar için `[(xs, ys), ...]`. `xs` sütun sınırlarını, `ys` satır sınırlarını artan sırada verir. `grids=True` istenmediyse iki liste de boştur |
 | `broken` | sayfa bozuk olduğu için okunamadı; metin ve görsel alanları boştur, boyutu A4 varsayılır |
 
 Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` taşır; her span `text`, `size`, `font`, `bold` ve `ital`. Koordinatlar punto cinsindendir, başlangıç noktası sayfanın göründüğü yöndeki sol üst köşesidir. Parçalar dosyadaki çizim sırasındadır.
@@ -60,7 +62,7 @@ Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` ta
 ## Sınırlar
 
 - OCR yapmaz: metin katmanı olmayan taramadan metin çıkmaz.
-- Okuma sırası, sütun, paragraf ve tablo hücresi çıkarmaz; bunları konumlardan siz kurarsınız.
+- Tam ızgaraların sınırlarını verir. Hücre metnini, okuma sırasını ve paragrafları konumlardan siz kurarsınız. Birleşik, kesilmiş, iç içe veya 10.000 hücreden büyük tablolarda `grid_boxes` boş kalabilir.
 - Arapça ve İbranice gibi sağdan sola yazıların harflerini okuma sırasına koymaz; parçalar soldan sağa, sayfada göründüğü gibi gelebilir.
 - Parolalı belgeyi açmaz.
 - ActualText etiketinde (metnin PDF'e yazılmış asıl yazımı) başka harflerle birlikte duran U+FFFF üstü harfi (`𝑥`, emoji) atlar.
@@ -75,7 +77,7 @@ Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFiu
 
 - `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
-- Pass `grids=True` to either method to count ruled tables in `page.grids`; otherwise it is 0.
+- Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. Both attributes default to empty lists. Cell text must be assigned separately.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
 - `doc.truncated` checks for the final record's `%%EOF` marker. `doc.save_visible(path)` raises `ValueError` if the destination points to the source PDF, including through a link.
 - `page.images` contains pairs of page coverage and image identity. The identity uses pixel dimensions and a SHA-256 digest of the raw image data. Treat `None` as unknown when the data is unavailable or exceeds 32 MiB.

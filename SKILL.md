@@ -11,7 +11,7 @@ Tek betik, üç alt komut (`probe`, `convert`, `verify`). `<skill>` bu SKILL.md'
 uv run <skill>/scripts/pdf2md.py probe girdi.pdf
 ```
 
-Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi ve sayfa numaralarını atar. Yalnız **tek sütunlu, metin katmanlı** belgede doğru sonuç verir; uygunluğu `probe` söyler. Tüm seçenekler: `probe --help`, `convert --help`, `verify --help`.
+Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi ve sayfa numaralarını atar. `probe` varsayılan dönüşüme uygunluğu bildirir. Taramalarda `--ocr`, basit çizgili tablolarda `--tables` kullanılabilir. Seçenekler için `probe --help`, `convert --help` ve `verify --help` komutlarına bak.
 
 ## 1. Yokla
 
@@ -33,9 +33,10 @@ Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `BOZUK SAYFA`, 
 | Uyarılar satırında | Yol |
 |---|---|
 | (Sonuç `UYGUN`) | 3. adım. Küçük harfli uyarılar (birkaç sayfada yan yana blok, görsel, döndürülmüş metin, az sayıda OCR'li ya da yalnız görsel sayfa) kayıp bildirir: o sayfaları 5. adımda gözle denetle ve teslimde söyle. |
-| `TARANMIŞ`, `KISMEN TARANMIŞ` | Marker ile dönüştür: `uvx --python 3.12 --from marker-pdf marker_single girdi.pdf --output_dir cikti`. İlk çalıştırmada birkaç GB model indirir; kullanıcıdan onay al. OCR'li çıktı `verify` ile denetlenemez (karşılaştırılacak metin katmanı yok): birkaç sayfayı PDF görüntüsüyle gözle karşılaştır ve kullanıcıya OCR hatası olabileceğini söyle. `KISMEN TARANMIŞ` belgede metinli sayfalar yeterliyse 3. adımla sürebilirsin; aktarılmayan sayfaların listesini teslimde ver. |
-| `OCR KATMANI` | Sayfalar taranmış, metni OCR'dan geliyor. Üç sayfayı PDF görüntüsüyle karşılaştır. Metin düzgünse 3. adım; `verify` OCR hatasını göremez, teslimde söyle. Bozuksa `TARANMIŞ` yolu. |
-| `ÇOK SÜTUN`, `TABLO`, `SAĞDAN SOLA YAZI` | `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40`. Bu çıktıda `BAŞARISIZ` ya da `SIRA FARKI` beklenir: araç blokları başka sıraya koyar, üst/altbilgiyi atar, tabloyu yeniden biçimler. Hükme değil listeye bak. Her `EKSİK` ve `FAZLA` parçayı Markdown'da ara, `UYARI` satırındaki yalnız görsel sayfaları da say; gerçekten yok olan ya da iki kez yazılmış metin yoksa teslim et ve kalan farkları kullanıcıya say. |
+| `TARANMIŞ`, `KISMEN TARANMIŞ` | `tesseract --list-langs` ile dil verisini kontrol et. Türkçe için `tur` varsa 3. adımda `--ocr` ekle. Eksikse README'deki OCR kurulumuna bak. Karma belgede mevcut metin korunur. OCR ile okunan sayfaları ve ek metin alınamayanları teslimde belirt. |
+| `TABLO` | Metin katmanlı, çizgili ve tek sütunlu sayfalar için `--tables` ekle. Tablonun ilk satırının başlık olduğunu, boş hücreleri ve tutarları PDF'ten kontrol et. Karmaşık sayfa düzeninde aşağıdaki `ÇOK SÜTUN` yolunu dene. |
+| `OCR KATMANI` | Üç sayfayı PDF görüntüsüyle karşılaştır. Metin düzgünse 3. adıma geç. `--ocr` mevcut katmanı genellikle yeniden okumaz. Katman hatalıysa bunu bildir. `verify` tanıma hatalarını göremez. |
+| `ÇOK SÜTUN`, `SAĞDAN SOLA YAZI` | Yan yana bloklar yalnız çizgili tabloysa önce `--tables` dene. Diğer durumlarda `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40` çalıştır. Farklı okuma sırası veya atılan üstbilgiler yüzünden `BAŞARISIZ` ya da `SIRA FARKI` görülebilir. Her `EKSİK` ve `FAZLA` parçayı denetle, yalnız görsel sayfaları ve kalan farkları teslimde bildir. |
 | `YANLIŞ KODLAMA` | Metin katmanında `ı`, `ş`, `ğ` yerine `ý`, `þ`, `ð` var. 3. adımla dönüştür, `verify`ı çalıştır, **ondan sonra** Markdown'da bu altı harfi değiştir (`ý→ı þ→ş ð→ğ Ý→İ Þ→Ş Ð→Ğ`) ve teslimde söyle. |
 | `HASARLI` ya da `HATA: PDF açılamadı` | Dosya eksik inmiş ya da bozuk. Kullanıcıdan yeniden indirmesini iste. |
 | `BOZUK SAYFA` | O sayfalar dosyada okunamıyor. Kullanıcıdan sağlam bir kopya iste; yoksa kalanı dönüştür ve hangi sayfaların eksik olduğunu teslimde say. |
@@ -52,12 +53,14 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 
 | Seçenek | Ne zaman |
 |---|---|
+| `--ocr` | Türkçe tarama adaylarını yerel Tesseract ile okumak için. Gerekirse `--ocr-lang eng` veya `--ocr-lang tur+eng` ekle |
+| `--tables` | Çizgileri PDF'te vektör olarak bulunan basit tablolar için. Taranmış görüntüde hücreleri ayırmaz |
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
 | `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (sayfanın başladığı yere, paragrafın içinde de olsa `<!-- s. N -->` ekler) |
 | `--dehyphenate` | Belge satır sonunda heceden bölüyorsa (`dava-` / `lının`). Varsayılan tireyi korur, çünkü `tehir-i` gibi gerçek tireler de satır sonuna düşer. Rakamdan sonraki tire (`142/2-h`, `1.250,00-`) bu seçenekle de kalır |
 | `--para-mode space\|margin\|gap` | Paragraflar yanlış birleşiyor ya da bölünüyorsa (5. adım) |
-| `--raw-text` | Çıktı yalnız makineye gidecekse: kaçış işareti ve `**kalın**` üretmez |
+| `--raw-text` | Kaçış işareti ve `**kalın**` üretmez. `--ocr` ve `--tables` ile kullanılamaz |
 | `--title "…"` | `probe`da `Başlık: -` ise |
 
 Bu adım iki denetim tuttuğunda biter: "Başlık eşlemi" satırı 1. adımdaki kararlarınla aynı; yer imi varsa, yer imli düzeylerin başlık sayıları toplamı "aralıktaki yer imi" sayısına eşit ya da farkı açıklayabiliyorsun.
@@ -68,7 +71,10 @@ Bu adım iki denetim tuttuğunda biter: "Başlık eşlemi" satırı 1. adımdaki
 uv run <skill>/scripts/pdf2md.py verify <çıktı>/<ad>.md girdi.pdf
 ```
 
-Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. Bu adım `TAM EŞLEŞME` ile ya da `KABUL EDİLEBİLİR` sonucunda `--show`u fark sayısına çıkarıp listelenen **her** farkı ve her `UYARI` satırını açıkladığında biter.
+Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. `KABUL EDİLEBİLİR` sonucunda `--show` değerini fark sayısına çıkarıp listelenen **her** farkı ve her `UYARI` satırını açıkla.
+
+- `GÖRSEL KONTROL GEREKLİ` ve çıkış kodu 1, OCR yazısını doğrulayacak bağımsız metin bulunmadığını bildirir. Karma belgede karşılaştırma yalnız PDF'in kendi metnini kapsar. Yeni OCR bloklarında `verify` yalnız bütünlüğü kontrol eder. Özellikle sayıları, isimleri ve tarihleri görüntüden denetle, kontrol edemediklerini belirt.
+- Tablo sonradan değiştiyse fark oranı sıfır olsa bile hücreleri PDF'ten kontrol et. `TAM EŞLEŞME` de ilk dönüşümde hücrelerin doğru yerleştiğini kanıtlamaz. Düz metne dönen tablo adaylarını `table_fallback_pages` alanında bulabilirsin.
 
 - Rapor eski, bozuk veya PDF'in içerik özetiyle uyumsuzsa kaynak dosyayı kontrol et. Doğru PDF'i yeni bir klasöre dönüştür ve yeni raporla doğrula.
 - Üst veya alt simgeli rakam uyarısında ilgili ifadeyi PDF'ten denetle. `10²` ile `102` farklı değerlerdir.

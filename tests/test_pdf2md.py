@@ -1040,6 +1040,304 @@ def grey(page, rect):
     page.insert_image(rect, pixmap=pix)
 
 
+def test_tables_with_markers(tmp):
+    """Tablo metne karışmaz, boş hücrenin yeri ve asıl dik çizgiler korunur."""
+    def page(p, n):
+        if n == 1:
+            put(p, 72, 130, "Önceki sayfa.")
+            return
+        put(p, 72, 130, "Hesap özeti.")
+        for y in (160, 190, 220, 250):
+            p.draw_line((72, y), (522, y))
+        for x in (72, 222, 372, 522):
+            p.draw_line((x, 160), (x, 250))
+        for i, row in enumerate([("Kalem", "Kod", "Tutar"), ("Harç", "A|B", "125,40"), ("Gider", "", "38,60")]):
+            for j, cell in enumerate(row):
+                if cell:
+                    put(p, 80 + 150 * j, 180 + 30 * i, cell)
+        put(p, 72, 290, "Hesap kapandı.")
+    files = draw_pdf(tmp, "hesap", 2, page)
+    _, plain = converted(files)
+    assert "| --- |" not in plain and "125,40" in plain, plain
+    _, md = converted(files, "--tables", "--page-markers")
+    table = "| Kalem | Kod | Tutar |\n| --- | --- | --- |\n| Harç | A\\|B | 125,40 |\n| Gider |  | 38,60 |"
+    assert "\n\n" + table + "\n\n" in md, md
+    assert md.index("Önceki sayfa.") < md.index("<!-- s. 2 -->") < md.index("Hesap özeti.") \
+        < md.index(table) < md.index("Hesap kapandı."), md
+    assert json.loads(read(files[2][:-3] + ".rapor.json"))["counts"]["tables"] == 1
+    exact(files)
+    out, _ = replaced(files, ("125,40", "129,40"))
+    assert "TAM EŞLEŞME" not in out and "EKSİK [1] 5 FAZLA [1] 9" in out, out
+    out, _ = replaced(files, (r"A\|B", "AB"))
+    assert "TAM EŞLEŞME" not in out and "EKSİK [1] |" in out, out
+
+
+def test_tables_fallback(tmp):
+    """İki sütun veya birleşik hücre görünce tablo uydurulmaz, metin olduğu gibi kalır."""
+    def page(p, n):
+        if n == 2:
+            for y in (160, 190, 220, 250):
+                p.draw_line((72, y), (420, y))
+            for x in (72, 420):
+                p.draw_line((x, 160), (x, 250))
+            p.draw_line((240, 190), (240, 250))
+        put(p, 80, 180, f"Belge {n}")
+        for y, label, value in [(210, "Yıl", "2025"), (240, "Adet", "607")]:
+            put(p, 80, y, label)
+            put(p, 250, y, value)
+    files = draw_pdf(tmp, "sutun", 2, page)
+    _, plain = converted(files)
+    _, md = converted(files, "--tables")
+    assert md == plain and md.count("607") == 2, md
+    assert json.loads(read(files[2][:-3] + ".rapor.json"))["counts"]["tables"] == 0
+    exact(files)
+
+
+def test_tables_raw_conflict(tmp):
+    """Ham metin seçeneğiyle tablo biçimi birlikte istenirse dosya yazılmaz."""
+    pdf, outdir, md = draw_pdf(tmp, "hamtablo", 1, lambda p, n: body(p, rows=3))
+    out = run("convert", pdf, outdir, "--raw-text", "--tables", ok=False)
+    assert "--raw-text" in out and "--tables" in out and "Traceback" not in out and not os.path.exists(md), out
+
+
+def test_tables_shifted_cell(tmp):
+    """Rakamlar aynı sırada kalsa bile sütun değişikliği tam eşleşme değildir."""
+    def page(p, n):
+        for x in (72, 222, 372, 522):
+            p.draw_line((x, 100), (x, 180))
+        for y in (100, 140, 180):
+            p.draw_line((72, y), (522, y))
+        for y, row in ((125, ("Ad", "Kod", "Adet")), (165, ("Ali", "1", "23"))):
+            for j, value in enumerate(row):
+                put(p, 80 + 150 * j, y, value)
+    files = draw_pdf(tmp, "kayma", 1, page)
+    _, md = converted(files, "--tables", "--split-level", "1")
+    assert md.endswith("| Ali | 1 | 23 |\n"), md
+    assert "| Ali | 1 | 23 |" in read(next(Path(files[1], "bolumler").glob("*.md")))
+    exact(files)
+    out, code = replaced(files, ("| 1 | 23 |", "| 12 | 3 |"))
+    assert code and "BAŞARISIZ" in out and "hücre düzeni" in out, out
+
+
+def test_tables_repeated_header(tmp):
+    """Sayfa başındaki tablo satırı kaybolmaz. Açık --drop isteği ve öncelikli --keep yine geçerli."""
+    def page(p, n):
+        for x in (72, 270, 520):
+            p.draw_line((x, 25), (x, 110))
+        for y in (25, 55, 110):
+            p.draw_line((72, y), (520, y))
+        put(p, 80, 45, "Birim")
+        put(p, 280, 45, "Tutar")
+        put(p, 80, 76, "Yazı")
+        put(p, 80, 92, "işleri")
+        put(p, 280, 76, f"{n}20 TL")
+        body(p, top=180, rows=5)
+    files = draw_pdf(tmp, "yinelenen", 3, page)
+    _, md = converted(files, "--tables", "--drop", "Birim", "--keep", "Birim")
+    assert md.count("| Birim | Tutar |") == 3 and md.count("| Yazı işleri |") == 3, md
+    out, md = converted(files, "--tables", "--drop", "Birim")
+    assert "Birim" not in md and "120 TL" in md and "0 Markdown tablosu" in out, out
+
+
+def test_tables_uncertain_boundary(tmp):
+    """Sınırı aşan metin hücreye zorlanmaz. Normal akışta kalan metin ve dik çizgi de denetlenir."""
+    def page(p, n):
+        for x in (72, 250, 490):
+            p.draw_line((x, 150), (x, 250))
+        for y in (150, 200, 250):
+            p.draw_line((72, y), (490, y))
+        put(p, 80, 180, "Mal")
+        put(p, 270, 180, "Fiyat")
+        put(p, 220, 230, "A | B Uzun Başlık")
+        put(p, 360, 230, "313 TL")
+    files = draw_pdf(tmp, "sınır", 1, page)
+    out, md = converted(files, "--tables")
+    assert "ayrılamadı" in out and "0 Markdown tablosu" in out and "A | B Uzun Başlık" in md, (out, md)
+    assert json.loads(read(files[2][:-3] + ".rapor.json"))["table_fallback_pages"] == [1]
+    assert "EKSİK [1] |" in replaced(files, ("A | B", "A B"))[0]
+
+
+def test_tables_merged_near_top(tmp):
+    """Birleşik hücre yüzünden düz metne dönülse de tekrarlanan tablo tutarı üstbilgi sanılmaz."""
+    def page(p, n):
+        for y in (30, 57, 84, 111):
+            p.draw_line((50, y), (280, y))
+        for x in (50, 165, 280):
+            p.draw_line((x, 57 if x == 165 else 30), (x, 111))
+        put(p, 58, 48, "Asgari ödenen")
+        put(p, 58, 75, "Harç")
+        put(p, 173, 75, str(n * 100))
+        put(p, 58, 102, "Hesap")
+        put(p, 173, 102, str(101 + n))
+        put(p, 72, 300, "Hesap kapandı.")
+    files = draw_pdf(tmp, "birlesik", 5, page)
+    _, md = converted(files, "--tables")
+    assert md.count("Asgari ödenen") == 5 and all(f"Hesap {n}" in md for n in range(102, 107)), md
+    assert not json.loads(read(files[2][:-3] + ".rapor.json"))["dropped"]
+
+
+def test_tables_text_on_border(tmp):
+    """Yatay sınırdaki rakamı bir sonraki satıra koymak yerine tablo biçiminden vazgeç."""
+    def page(p, n):
+        for y in (150, 180, 210, 240):
+            p.draw_line((50, y), (280, y))
+        for x in (50, 165, 280):
+            p.draw_line((x, 150), (x, 240))
+        put(p, 60, 166, "Madde")
+        put(p, 172, 166, "Tutar")
+        put(p, 60, 196, "İlk")
+        put(p, 172, 210.75, "512")
+        put(p, 60, 226, "İkinci")
+    files = draw_pdf(tmp, "cizgi", 1, page)
+    out, md = converted(files, "--tables")
+    assert "0 Markdown tablosu" in out and md.index("İlk") < md.index("512") < md.index("İkinci"), (out, md)
+
+
+def test_local_ocr_mixed(tmp):
+    """Görüntü ek metindir. Sayfa sırası, metinli sayfalar ve damga korunur, görünmez katman yeniden okunmaz."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md, yerel_ocr
+
+    def page(p, n):
+        if n in (1, 5):
+            put(p, 72, 160, f"Metin {n} tutar 3500")
+        else:
+            grey(p, p.rect)
+            if n == 2:
+                put(p, 72, 600, "ONAY")
+            if n == 3:
+                put(p, 72, 160, "Mevcut OCR katmanı " * 3, hidden=True)
+
+    files = draw_pdf(tmp, "karma", 5, page)
+    pdf, out, md = files
+    outputs = ["Diller\ntur\neng\n", "# Karar 20\n35 * 7\n<etiket>\nONAY\n", "\n"]
+
+    def tesseract(command, label, image=None):
+        if image is not None:
+            assert image.startswith(b"P5\n") and "tur+eng" in command, command
+        return outputs.pop(0)
+
+    argv = [SCRIPT, "convert", pdf, out, "--ocr", "--ocr-lang", "tur+eng", "--page-markers", "--split-level", "1"]
+    with patch.object(sys, "argv", argv), patch.object(yerel_ocr, "_run", tesseract), \
+            patch.object(yerel_ocr.shutil, "which", return_value="tesseract"):
+        pdf2md.main()
+    text = read(md)
+    assert not outputs and text.count("ONAY") == 1 and text.count("Mevcut OCR katmanı") == 3, text
+    assert text.index("Metin 1") < text.index("<!-- s. 2 -->") < text.index(r"\# Karar 20") \
+        < text.index("ONAY") < text.index("Mevcut") < text.index("Metin 5"), text
+    assert r"35 \* 7" in text and r"\<etiket>" in text, text
+    assert any(r"\# Karar 20" in read(f) for f in Path(out, "bolumler").glob("*.md"))
+    report = json.loads(read(md[:-3] + ".rapor.json"))
+    assert [b["page"] for b in report["ocr_blocks"]] == [2] and report["ocr_pages"] == [3], report
+    assert report["image_only_pages"] == [4], report
+    result = exact(files, "KABUL EDİLEBİLİR")
+    assert "s. 2 yerel OCR" in result and "TAM EŞLEŞME" not in result, result
+    changed, code = replaced(files, ("Karar 20", "Karar 21"))
+    assert code == 1 and "OCR metni" in changed, changed
+    changed, code = replaced(files, ("<!-- s. 2 -->", "<!-- s. 3 -->"))
+    assert code == 1 and "sayfa işareti" in changed, changed
+    changed, _ = replaced(files, ("Metin 5 tutar 3500", "Metin 5 tutar 8500"))
+    assert "EKSİK" in changed and "FAZLA" in changed, changed
+
+
+def test_local_ocr_optional(tmp):
+    """Tesseract metinli PDF'ler için gerekmez. Eksik program veya hatalı dil ile çıktı ezilmez."""
+    env = dict(os.environ, PATH="")
+    pdf, out, md = draw_pdf(tmp, "secmeli", 2, lambda p, n: body(p, rows=5) if n == 1 else grey(p, p.rect))
+    run("convert", pdf, out, "--ocr", "--end-page", "1", env=env)
+    original = read(md)
+    for args, expected in ((["--ocr"], "Tesseract bulunamadı"), (["--ocr-lang", "tur"], "--ocr"),
+                           (["--ocr", "--ocr-lang", "../../x"], "geçersiz"), (["--ocr", "--raw-text"], "--raw-text")):
+        message = run("convert", pdf, out, *args, env=env, ok=False)
+        assert expected in message and "Traceback" not in message and read(md) == original, message
+
+
+def test_local_ocr_failures(tmp):
+    """Eksik dil, süre aşımı ve okuma hatası anlaşılır biçimde bildirilir."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import yerel_ocr
+    pdf, _, _ = draw_pdf(tmp, "tanima", 1, lambda p, n: grey(p, p.rect))
+    languages = subprocess.CompletedProcess([], 0, b"eng\ntur\n", b"")
+    for lang, result, expected in (("tur+deu", None, "deu"),
+                                   ("tur", subprocess.TimeoutExpired([], 90), "90 saniye"),
+                                   ("tur", subprocess.CompletedProcess([], 1, b"", b"error"), "Tesseract hatası"),
+                                   ("tur+eng", subprocess.CompletedProcess([], 0, b"ABC", b"Failed loading language"), "dil paketi")):
+        with patch.object(yerel_ocr.shutil, "which", return_value="tesseract"), \
+                patch.object(yerel_ocr.subprocess, "run", side_effect=[languages, result]):
+            try:
+                list(yerel_ocr.recognize(pdf, [1], lang))
+                raise AssertionError("OCR hatası bekleniyordu")
+            except yerel_ocr.OcrError as exc:
+                assert expected in str(exc), exc
+
+
+def test_local_ocr_pure(tmp):
+    """Yalnız görüntüde bağımsız eşleşme iddia edilmez. Eksik blok, bozuk rapor ve boş okuma da başarı sayılmaz."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md, yerel_ocr
+    files = draw_pdf(tmp, "tarama", 3, lambda p, n: grey(p, p.rect))
+    pdf, out, md = files
+    argv = [SCRIPT, "convert", pdf, out, "--ocr", "--start-page", "2", "--end-page", "2"]
+    with patch.object(sys, "argv", argv), patch.object(yerel_ocr, "recognize", return_value=[(2, [])]):
+        try:
+            pdf2md.main()
+            raise AssertionError("boş sayfa metin üretmemeli")
+        except SystemExit as exc:
+            assert "OCR ile okunamadı" in str(exc) and not os.path.exists(md), exc
+    with patch.object(sys, "argv", argv), patch.object(yerel_ocr, "recognize", return_value=[(2, ["Tutar 1250 TL"])]) as mock:
+        pdf2md.main()
+        mock.assert_called_once_with(pdf, [2], "tur")
+    check = run("verify", md, pdf, ok=False)
+    assert "GÖRSEL KONTROL GEREKLİ" in check and "TAM EŞLEŞME" not in check, check
+    check, code = replaced(files, (read(md).split("\n\n")[-1], ""))
+    assert code and "OCR metni" in check, check
+    path = md[:-3] + ".rapor.json"
+    data = json.loads(read(path))
+    data["ocr_blocks"][0]["page"] = 1
+    Path(path).write_text(json.dumps(data), encoding="utf-8")
+    assert "rapor bozuk" in run("verify", md, pdf, ok=False)
+
+
+def test_numbered_body_is_not_a_scan(tmp):
+    """Her sayfanın ortasındaki tek numaralı satır silinip sayfa tarama diye OCR'a gönderilmez."""
+    for y in (300, 600):
+        files = draw_pdf(tmp, f"ortada{y}", 6, lambda p, n: put(p, 72, y, f"Normal yazılı sayfa {n}. Son."))
+        result = run("convert", files[0], files[1], "--ocr", env=dict(os.environ, PATH=""))
+        md = read(files[2])
+        assert "yalnız görsel" not in result and all(f"sayfa {n}. Son." in md for n in range(1, 7)), (result, md)
+        exact(files)
+
+
+def test_local_ocr_short_text(tmp):
+    """Kısa metin tek başına tarama değildir. Görseldeki tek gizli harf de OCR'ı engellemez."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md, yerel_ocr
+    def page(p, n):
+        if n == 1:
+            put(p, 72, 160, "EVET")
+        else:
+            grey(p, p.rect)
+            put(p, 72, 160, "X", hidden=True)
+    pdf, out, md = draw_pdf(tmp, "kisa", 2, page)
+    with patch.object(sys, "argv", [SCRIPT, "convert", pdf, out, "--ocr"]), \
+            patch.object(yerel_ocr, "recognize", return_value=[(2, ["Tutar 1250 TL"])]) as mock:
+        pdf2md.main()
+        mock.assert_called_once_with(pdf, [2], "tur")
+    assert "EVET" in read(md) and "Tutar 1250 TL" in read(md)
+
+
+def test_local_ocr_real(tmp):
+    """Kuruluysa gerçek Tesseract ile yalnız görüntü olan sayfadaki rakamlar okunur."""
+    with pymupdf.open() as src:
+        page = src.new_page()
+        put(page, 72, 200, "BELGE 12345", 30)
+        scan = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), colorspace=pymupdf.csGRAY)
+    files = draw_pdf(tmp, "belge", 1, lambda p, n: p.insert_image(p.rect, pixmap=scan))
+    result, md = converted(files, "--ocr")
+    assert "12345" in md and "yerel OCR (tur)" in result, (result, md)
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
 def test_ocr_layer_and_scans(tmp):
     """Görünmez OCR katmanı ve damgalı taranmış sayfa bildirilir; antetli kâğıt taranmış sayılmaz."""
     def ocr(p, pno):
@@ -2391,6 +2689,10 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8", errors="replace")
     print("Doğrulama motoru: " + ("pdftotext" if shutil.which("pdftotext") else "yerleşik (pdftotext yok)"))
     tests = [k for k in sorted(globals()) if k.startswith("test_") and any(a in k for a in sys.argv[1:] or [""])]
+    if "test_local_ocr_real" in tests and (not shutil.which("tesseract") or "tur" not in
+            subprocess.run(["tesseract", "--list-langs"], capture_output=True, timeout=10).stdout.decode(errors="replace").splitlines()):
+        print("ATLANDI test_local_ocr_real (Tesseract ve tur dil paketi gerekir)")
+        tests.remove("test_local_ocr_real")
     with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
         results = list(pool.map(run_test, tests))
     for name, error in results:

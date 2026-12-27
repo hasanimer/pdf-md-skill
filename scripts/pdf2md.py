@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["pypdfium2>=5,!=5.5.0,<6"]
 # ///
-"""Metin katmanlı, tek sütunlu PDF'leri yapısal Markdown'a çevirir.
+"""PDF'leri yapısal Markdown'a çevirir. Taranmış sayfalar için convert --ocr kullanılabilir.
 
 Alt komutlar:
   probe   girdi.pdf [...]                yapıyı raporlar, başlık eşlemesi önerir
@@ -12,7 +12,7 @@ Alt komutlar:
 Çalıştırma: uv run pdf2md.py <alt komut> ...
 """
 import argparse, collections, concurrent.futures, html, itertools, json, os, re, shutil, statistics, subprocess, sys, tempfile
-import hashlib, unicodedata
+import bisect, hashlib, unicodedata
 
 from karsilastir import BULLET_CHARS, LIGATURES, SCRIPT_DIGITS, clean, compare, is_pua, md_plain, restore_colons
 from pdfmotor import Document, PdfError, has_eof
@@ -158,7 +158,7 @@ def read_rtl(spans):
         s["text"], text = text[:len(s["text"])], text[len(s["text"]):]
 
 
-def build_line(row, pageno, page_h):
+def build_line(row, pageno, page_h, cell=False):
     spans, x1, bullet, text_x0 = [], None, False, None
     for p in sorted(row["pieces"], key=lambda p: p["x0"]):
         kept = []
@@ -169,7 +169,7 @@ def build_line(row, pageno, page_h):
         for s in p["spans"]:
             text = s["text"].translate(LIGATURES)
             symbol = any(f in s["font"].lower() for f in SYMBOL_FONTS)
-            if symbol and not spans and not kept and len(text.strip()) <= 2:
+            if not cell and symbol and not spans and not kept and len(text.strip()) <= 2:
                 bullet = bullet or bool(text.strip())      # satır başındaki simge = madde imi
                 continue
             if text:
@@ -185,7 +185,7 @@ def build_line(row, pageno, page_h):
         x1 = p["x1"]
     text = "".join(s["text"] for s in spans)
     stripped = text.lstrip()
-    if stripped and (stripped[0] in BULLET_CHARS or is_pua(stripped[0])) \
+    if not cell and stripped and (stripped[0] in BULLET_CHARS or is_pua(stripped[0])) \
             and (len(stripped) == 1 or stripped[1] in " \t "):
         bullet = True
         cut = len(text) - len(stripped) + 1
@@ -216,25 +216,34 @@ def build_line(row, pageno, page_h):
     return line
 
 
-def read_pages(path, first, last):
+def read_pages(path, first, last, tables=False):
     """Sayfaların satırları ve özellikleri: [(satırlar, {no, rotated, multicol, images, hidden})]."""
     out = []
     with Document(path) as doc:
-        for page in doc.pages(first, last):
+        for page in doc.pages(first, last, grids=tables):
             rows, multicol = page_rows(page.pieces)
-            out.append(([build_line(r, page.number, page.height) for r in rows],
-                        {"no": page.number, "rotated": page.rotated, "multicol": multicol, "images": page.images,
-                         "hidden": page.hidden, "broken": page.broken}))
+            info = {"no": page.number, "rotated": page.rotated, "multicol": multicol, "images": page.images,
+                    "hidden": page.hidden, "broken": page.broken}
+            if tables and page.grids:
+                info["grids"] = page.grids
+                info["tables"] = [table for xs, ys in page.grid_boxes if (table := ruled_table(page, rows, xs, ys))]
+            lines = [build_line(r, page.number, page.height) for r in rows]
+            if tables and page.grids:
+                for ln in lines:
+                    if ln["text"] and any(y0 <= ln["base"] <= y1 and ln["x1"] >= x0 and ln["x0"] <= x1
+                                          for x0, y0, x1, y1 in page.grid_bounds):
+                        ln["in_grid"] = True
+            out.append((lines, info))
     return out
 
 
-def extract(path, first, last):
+def extract(path, first, last, tables=False):
     span, workers = last - first + 1, min(8, os.cpu_count() or 1)
     if span < 150 or workers < 2:
-        return read_pages(path, first, last)
+        return read_pages(path, first, last, tables)
     starts = range(first, last + 1, 50)         # uzun belge: sayfalar çekirdeklere dağıtılır
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
-        parts = pool.map(read_pages, itertools.repeat(path), starts, (min(s + 49, last) for s in starts))
+        parts = pool.map(read_pages, itertools.repeat(path), starts, (min(s + 49, last) for s in starts), itertools.repeat(tables))
         return [page for part in parts for page in part]
 
 
@@ -247,11 +256,12 @@ def image_only(doc, info, own):
     scanned, blank = [], []
     for page in info:
         number = page["no"]
-        if own[number] >= 150 or page["broken"]:
+        # Tek tük görünmez harf, sayfanın OCR katmanının okunabilir olduğunu göstermez.
+        if own[number] >= 150 or page["broken"] or page["hidden"] > 0.5 and own[number] >= 10:
             continue
         if max((share for share, key in page["images"] if key not in paper), default=0) >= 0.6:
             scanned.append(number)
-        elif own[number] < 5 and not page["rotated"]:
+        elif (not own[number] or own[number] < 5 and page["images"]) and not page["rotated"]:
             (blank if doc.is_blank(number, BAND) else scanned).append(number)
     return scanned, blank
 
@@ -273,7 +283,9 @@ def edge_blocks(lines, leading, body_size, area=(0, 1)):
     """Sayfanın üst ve alt kuşağında, gövdeden boşlukla ayrılmış satır öbekleri."""
     rows = [ln for ln in lines if ln["text"]]
     need = 0.6 * leading if leading else 6
-    out, top, end = [], max(BAND, area[0] + 0.02), min(1 - WIDE_BAND, area[1] - 0.02)
+    # Dar metin alanı iki kenar kuşağını da en çok WIDE_BAND'e genişletebilir.
+    # Tek satırlık sayfalarda ortadaki numaralı metni üstbilgi sanıp tamamını atma.
+    out, top, end = [], min(WIDE_BAND, max(BAND, area[0] + 0.02)), max(1 - WIDE_BAND, min(1 - BAND, area[1] - 0.02))
     for seq, in_band in ((rows, lambda ln: ln["rel_y"] < top), (rows[::-1], lambda ln: ln["rel_y"] > end)):
         block = []
         for i, ln in enumerate(seq[:4]):
@@ -773,11 +785,107 @@ def protect_start(text):
     return re.sub(r"^>", r"\\>", text)
 
 
+def standalone(page, kind, text):
+    """Kendi satır düzeni olan blok. Çevresindeki paragraflarla birleştirilmez."""
+    return {"page": page, "text": "", "block": {"page": page, "last": page, "kind": kind,
+            "text": text, "li": False, "level": 0, "colon": ""}}
+
+
+def ruled_table(page, rows, xs, ys):
+    """Tam bir ızgaranın kapladığı satır aralığı ve Markdown'u. Belirsiz sınırda normal akışı koru."""
+    indices = [i for i, row in enumerate(rows) if ys[0] <= row["base"] <= ys[-1]]
+    if not indices:
+        return None
+    cells = [[""] * (len(xs) - 1) for _ in range(len(ys) - 1)]
+    for index in indices:
+        row = rows[index]
+        r = bisect.bisect_right(ys, row["base"]) - 1
+        if r >= len(cells):
+            return None
+        pieces = collections.defaultdict(list)
+        for piece in row["pieces"]:
+            if not any(s["text"].strip() for s in piece["spans"]):
+                continue
+            col = bisect.bisect_right(xs, piece["x0"]) - 1
+            # Satırda tablonun yanında da metin varsa ya da bir parça sınırı kesiyorsa hücre tahmin etme.
+            if not 0 <= col < len(xs) - 1 or piece["x1"] > xs[col + 1] + 0.5 \
+                    or not ys[r] < piece["base"] < ys[r + 1] or not ys[r] < (piece["y0"] + piece["y1"]) / 2 < ys[r + 1]:
+                return None
+            pieces[col].append(piece)
+        for col, group in pieces.items():
+            line = build_line({**row, "pieces": group}, page.number, page.height, cell=True)
+            text = render(line["spans"], False, False).replace("|", r"\|")
+            if text:
+                cells[r][col] = (cells[r][col] + " " + text).strip()
+    if not any(cells[0]) or not any(any(row) for row in cells[1:]) or sum(map(any, zip(*cells))) < 2:
+        return None
+    cells.insert(1, ["---"] * (len(xs) - 1))
+    return indices[0], indices[-1] + 1, "\n".join("| " + " | ".join(row) + " |" for row in cells)
+
+
+def table_lines(pages, info, keep_rx, drop_rx):
+    """Hücreler üstbilgi ya da başlık olmasın. Açıkça satır atılacaksa tabloyu düz metin olarak işle."""
+    replacements, fallback = {}, []
+    for lines, meta in zip(pages, info):
+        used = 0
+        for start, end, text in meta.get("tables", ()):
+            group = lines[start:end]
+            if any(any(rx.search(ln["text"]) for rx in drop_rx) and not any(rx.search(ln["text"]) for rx in keep_rx)
+                   for ln in group):
+                continue
+            replacements[id(group[0])] = standalone(meta["no"], "table", text)
+            for ln in group[1:]:
+                replacements[id(ln)] = None
+            used += 1
+        if used < meta.get("grids", 0):
+            fallback.append(meta["no"])
+    return replacements, fallback
+
+
+def add_ocr(path, lang, pages, info, scanned, kept, keep_rx, drop_rx):
+    """Görüntüyü ayrı bir blokta tut. Damga gibi kısa metinler kaynak katmanından da doğrulanabilsin."""
+    from yerel_ocr import OcrError, recognize
+
+    if not scanned:
+        return scanned, kept
+    additions = {}
+    try:
+        for number, lines in recognize(path, scanned, lang):
+            native = collections.Counter(" ".join(ln["text"].split()) for ln in pages[number - info[0]["no"]])
+            extra = []
+            for line in lines:
+                key = " ".join(line.split())
+                if native[key]:
+                    native[key] -= 1
+                    continue
+                if any(rx.search(line) for rx in drop_rx) and not any(rx.search(line) for rx in keep_rx):
+                    continue
+                extra.append(protect_start(escape_md(line)))
+            if extra:
+                text = "  \n".join(extra)
+                additions[number] = standalone(number, "ocr", f"<!-- OCR s. {number} -->\n{text}\n<!-- /OCR -->")
+    except OcrError as exc:
+        die(str(exc))
+    by_page = collections.defaultdict(list)
+    for ln in kept:
+        by_page[ln["page"]].append(ln)
+    out = []
+    for page in info:
+        number = page["no"]
+        if number in additions:
+            out.append(additions[number])
+        out.extend(by_page[number])
+    return [n for n in scanned if n not in additions], out
+
+
 def without_edge_blanks(lines, hmap):
     """Üst/altbilgideki boş paragraf sayfa sonunda paragrafı bölmesin: iki sayfanın metni arasındaki boş satırlar,
     sonraki sayfa başlıkla başlamıyorsa atılır."""
     drop, last, blanks = set(), None, []
     for ln in lines:
+        if "block" in ln:
+            last, blanks = None, []
+            continue
         if not ln["text"]:
             blanks.append(id(ln))
             continue
@@ -877,6 +985,8 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
     for ln in lines:
         if not ln["text"]:
             flush()
+            if "block" in ln:
+                blocks.append(ln["block"])
             prev = None
             continue
         level, mark, before = ln.get("lv", hmap.get(style_of(ln), 0)), ln.get("mark"), prev and prev.get("mark")
@@ -1023,6 +1133,11 @@ def output_sha256(text):
     return hashlib.sha256(text.replace("\n", os.linesep).encode("utf-8", "replace")).hexdigest()
 
 
+def block_record(page, text):
+    # read_text satır sonlarını LF'e çevirir. Windows'ta üretilen blok da başka sistemde doğrulanabilir.
+    return {"page": page, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+
 def pdf_stamp(path):
     """Uzun dönüştürmelerde aynı yolun okuma sırasında başka bir dosyaya dönüşmesini de yakala."""
     try:
@@ -1062,6 +1177,16 @@ def valid_report(report):
         pages = report.get(key)
         if not isinstance(pages, list) or not all(map(in_range, pages)):
             return False
+    for key in ("ocr_blocks", "tables"):
+        records = report.get(key, [])
+        if not isinstance(records, list) or any(not isinstance(rec, dict) or not in_range(rec.get("page"))
+                                                or not valid_digest(rec.get("sha256")) for rec in records):
+            return False
+        if records and report["raw_text"]:
+            return False
+    recognized = [r["page"] for r in report.get("ocr_blocks", [])]
+    if recognized != sorted(set(recognized)) or set(recognized).intersection(report["image_only_pages"]):
+        return False
     for key, kinds in (("dropped", ("kenar", "drop", "icindekiler", "dondurulmus")), ("doubled", ("cift",))):
         lines = report.get(key)
         if not isinstance(lines, list):
@@ -1073,7 +1198,11 @@ def valid_report(report):
             if key == "doubled" and (type(line.get("n")) is not int or line["n"] < 0):
                 return False
     blocks, colons = report.get("block_kinds"), report.get("colons")
-    if not isinstance(blocks, str) or not re.fullmatch("[hlp]+", blocks) or not isinstance(colons, dict):
+    if not isinstance(blocks, str) or not re.fullmatch("[hlpot]+", blocks) or not isinstance(colons, dict):
+        return False
+    if blocks.count("o") != len(recognized) or blocks.count("t") != len(report.get("tables", [])):
+        return False
+    if recognized and type(report.get("page_markers")) is not bool:
         return False
     return all(isinstance(ends, list) and all(isinstance(end, str) and not end.strip(":") for end in ends)
                for ends in colons.values())
@@ -1292,7 +1421,8 @@ def prepare(args):
         k, v = item.split("=")
         overrides[parse_key(k)] = int(v)
     keep_rx, drop_rx = compile_all(args.keep, "--keep"), compile_all(args.drop, "--drop")
-    pages, info = map(list, zip(*extract(args.pdf, first, last)))
+    pages, info = map(list, zip(*extract(args.pdf, first, last, getattr(args, "tables", False))))
+    tables, fallback = table_lines(pages, info, keep_rx, drop_rx)
     rotated = [(page["no"], text) for page in info for text in page["rotated"]]
     every = [ln for lines in pages for ln in lines]
     body = body_key_of(every)
@@ -1304,6 +1434,10 @@ def prepare(args):
     toc_lines = set() if args.keep_toc else find_toc_lines(pages, npages)
     dropped, kept = [], []
     for ln in every:
+        if id(ln) in tables:
+            if tables[id(ln)]:
+                kept.append(tables[id(ln)])
+            continue
         if not ln["text"]:
             kept.append(ln)
             continue
@@ -1312,6 +1446,8 @@ def prepare(args):
             kind = None
         elif any(rx.search(ln["text"]) for rx in drop_rx):
             kind = "drop"
+        elif ln.get("in_grid"):
+            kind = None       # karmaşık tablo düz metne dönse de tutarları üstbilgi sanıp silme
         elif id(ln) in furn:
             kind = "kenar"
         elif id(ln) in toc_lines:
@@ -1329,11 +1465,13 @@ def prepare(args):
     hmap.update(levels)
     own = collections.Counter()
     for ln in every:
-        if id(ln) not in furn:
+        if ln.get("in_grid") or id(ln) not in furn:
             own[ln["page"]] += len(ln["text"])
     scanned, blank = image_only(doc, info, own)
+    if getattr(args, "ocr", False):
+        scanned, kept = add_ocr(args.pdf, args.ocr_lang or "tur", pages, info, scanned, kept, keep_rx, drop_rx)
     return {"doc": doc, "npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
-            "doubled": doubled(pages),
+            "doubled": doubled(pages), "table_fallback": fallback,
             "suspects": suspects, "multicol": [page["no"] for page in info if page["multicol"]], "imageonly": scanned,
             "blank": blank, "broken": [page["no"] for page in info if page["broken"]], "ocr": [page["no"] for page in info if page["hidden"] > 0.5], "body": body, "toc": toc,
             "hmap": {k: v for k, v in hmap.items() if v > 0}, "allmap": hmap, "stats": stats,
@@ -1415,12 +1553,12 @@ def cmd_probe(args):
         warns.append("BOŞ: belgede metin yok")
         blocking = True
     elif len(io) > 0.5 * span:
-        warns.append("TARANMIŞ: metin katmanı yok")
+        warns.append("TARANMIŞ: metin katmanı yok ya da çok az metin var (convert --ocr ile deneyebilirsin)")
         blocking = True
     elif io:
         big = len(io) > 0.1 * span
         warns.append(f"{'KISMEN TARANMIŞ' if big else 'kısmen taranmış'}: s. {page_list(io)} yalnız görsel; "
-                     "bu sayfaların metni aktarılmaz")
+                     "bu sayfaların metni --ocr olmadan aktarılmaz")
         blocking = blocking or big
     if doc.truncated:
         warns.append("HASARLI: dosyanın sonu eksik (yarım inmiş olabilir); yeniden indir")
@@ -1447,7 +1585,7 @@ def cmd_probe(args):
     elif mc:
         warns.append(f"s. {page_list(mc)} yan yana metin blokları içeriyor (tablo ya da sütun); bu sayfaları gözle denetle")
     if tables > len(sample) * 0.3:
-        warns.append("TABLO: tablo yoğun belge")
+        warns.append("TABLO: tablo yoğun belge (basit çizgili tablolar için convert --tables)")
         blocking = True
     if rtl_ratio(lines) > 0.1:
         warns.append("SAĞDAN SOLA YAZI: bu betik desteklemez")
@@ -1467,6 +1605,10 @@ def cmd_probe(args):
 # ---------------------------------------------------------------- convert
 
 def cmd_convert(args):
+    if args.ocr_lang is not None and not args.ocr:
+        die("--ocr-lang için --ocr seçeneğini de ver.")
+    if args.raw_text and (args.ocr or args.tables):
+        die("--raw-text ile --ocr veya --tables birlikte kullanılamaz.")
     stamp = pdf_stamp(args.pdf)
     st = prepare(args)
     geo = st["geo"]
@@ -1477,7 +1619,9 @@ def cmd_convert(args):
     if not blocks and st["broken"]:
         die(f"metin bulunamadı: s. {page_list(st['broken'])} bozuk, okunamadı; belgenin sağlam bir kopyasını bul")
     if not blocks:
-        die("metin bulunamadı: PDF taranmış olabilir (probe ile kontrol et).")
+        if args.ocr and st["imageonly"]:
+            die(f"metin bulunamadı: s. {page_list(st['imageonly'])} OCR ile okunamadı. Dili ve görüntüyü denetle.")
+        die("metin bulunamadı: PDF taranmış olabilir (probe ile kontrol et, convert --ocr ile dene).")
     if os.path.exists(args.outdir) and not os.path.isdir(args.outdir):
         die(f"çıktı yolu bir klasör değil: {args.outdir}")
     base = os.path.splitext(os.path.basename(args.pdf))[0]
@@ -1496,6 +1640,8 @@ def cmd_convert(args):
         if m := re.match(r"#{1,6} (.*)", block_md(b)):
             colons[m.group(1)].append(b["colon"])
     drops = st["dropped"]
+    ocr_blocks = [block_record(b["page"], b["text"]) for b in blocks if b.get("kind") == "ocr"]
+    tables = [block_record(b["page"], b["text"]) for b in blocks if b.get("kind") == "table"]
     report = {"pdf": os.path.abspath(args.pdf), "pdf_sha256": pdf_sha256(args.pdf),
               "md": os.path.abspath(md_path), "md_sha256": output_sha256(files[base + ".md"]), "files": sorted(files),
               "pages": st["npages"], "first_page": st["first"],
@@ -1506,10 +1652,15 @@ def cmd_convert(args):
               "ocr_pages": st["ocr"], "truncated": st["doc"].truncated,
               "multicolumn_pages": st["multicol"],
               "counts": {"headings": {str(k): v for k, v in sorted(levels.items()) if k},
-                         "paragraphs": levels[0], "list_items": sum(b["li"] for b in blocks),
+                         "paragraphs": levels[0] - len(tables), "list_items": sum(b["li"] for b in blocks),
                          "bookmarks": len(st["toc"])},
-              "block_kinds": "".join("h" if b["level"] else "l" if b["li"] else "p" for b in blocks),
+              "block_kinds": "".join("h" if b["level"] else "l" if b["li"] else b.get("kind", "p")[0] for b in blocks),
               "dropped": drops, "doubled": st["doubled"]}
+    if args.ocr:
+        report.update(ocr_lang=args.ocr_lang or "tur", ocr_blocks=ocr_blocks, page_markers=args.page_markers)
+    if args.tables:
+        report["counts"]["tables"] = len(tables)
+        report.update(tables=tables, table_fallback_pages=st["table_fallback"])
     if nfiles:
         report["index_sha256"] = output_sha256(files["00-icindekiler.md"])
         report["section_sha256"] = {name: output_sha256(text) for name, text in files.items() if name.startswith("bolumler/")}
@@ -1530,9 +1681,14 @@ def cmd_convert(args):
     print(f"Yazıldı      : {md_path} ({size / 1e6:.1f} MB)")
     print(f"Sayfa aralığı: {st['first']}–{st['last']}")
     print("Başlıklar    : " + (", ".join(f"h{k}: {v}" for k, v in sorted(levels.items()) if k) or "yok")
-          + f" | paragraf: {levels[0]} | liste maddesi: {report['counts']['list_items']}"
+          + f" | paragraf: {report['counts']['paragraphs']} | liste maddesi: {report['counts']['list_items']}"
           + f" | aralıktaki yer imi: {len(st['toc'])}")
     print(f"Başlık eşlemi: {report['heading_map']} | paragraf kipi: {mode}")
+    if args.tables:
+        print(f"Tablo        : {len(tables)} Markdown tablosu")
+        if st["table_fallback"]:
+            print(f"UYARI        : s. {page_list(st['table_fallback'])} bazı tablo adaylarının hücreleri "
+                  "ayrılamadı, metinleri normal akışta işlendi.")
     print(f"Atılan satır : üst/altbilgi {by_kind['kenar']}, --drop {by_kind['drop']}, içindekiler {by_kind['icindekiler']}, "
           f"döndürülmüş {by_kind['dondurulmus']}")
     for kinds, label in ((("kenar",), "üst/altbilgi"), (("drop",), "--drop")):
@@ -1541,7 +1697,11 @@ def cmd_convert(args):
     if st["doc"].truncated:
         print("UYARI        : dosyanın sonu eksik (yarım inmiş olabilir); metin de eksik olabilir")
     if st["imageonly"]:
-        print(f"UYARI        : s. {page_list(st['imageonly'])} yalnız görsel; metinleri aktarılmadı (OCR gerekir)")
+        reason = "OCR ile ek metin alınamadı" if args.ocr else "metinleri aktarılmadı (OCR gerekir)"
+        print(f"UYARI        : s. {page_list(st['imageonly'])} yalnız görsel; {reason}")
+    if ocr_blocks:
+        print(f"UYARI        : s. {page_list(r['page'] for r in ocr_blocks)} yerel OCR ({report['ocr_lang']}) ile okundu. "
+              "Tanıma hatalarını ve damga tekrarlarını sayfa görüntüsünden denetle.")
     if st["ocr"]:
         print(f"UYARI        : s. {page_list(st['ocr'])} taranmış; metin görünmez OCR katmanından geldi, tanıma hatası olabilir")
     if st["broken"]:
@@ -1720,6 +1880,49 @@ def changed_numbers(moved, reference, by_page, md):
     return gone, new
 
 
+def without_ocr(md, records, markers):
+    """Yalnız dönüştürme sırasında kaydedilen, değişmemiş OCR bloklarını karşılaştırmadan çıkar."""
+    if not records:
+        return md
+    parts, found = md.split("\n\n"), []
+    for i, part in enumerate(parts):
+        text = part.removesuffix("\n")
+        match = re.match(r"<!-- OCR s\. ([0-9]{1,10}) -->\n", text)
+        if match and text.endswith("\n<!-- /OCR -->"):
+            if markers and (not i or parts[i - 1] != f"<!-- s. {match[1]} -->"):
+                die(f"s. {match[1]} OCR metni sayfa işaretinin yerinde değil. PDF görüntüsüyle karşılaştır.")
+            found.append(block_record(int(match[1]), text))
+            parts[i] = ""
+    if found != records:
+        die("OCR metni veya sayfa işaretleri değişmiş, eksik ya da raporla uyumsuz. PDF görüntüsüyle karşılaştır.")
+    return "\n\n".join(parts)
+
+
+def flatten_tables(md, records):
+    """Yalnız tablo bloklarının ayraçlarını çıkar. Hücrenin kendi dik çizgisi kaçışlıdır."""
+    if not records:
+        return md, False
+    parts, found = md.split("\n\n"), []
+    for i, part in enumerate(parts):
+        if not part.startswith("| "):
+            continue
+        text = part.removesuffix("\n")
+        rows = text.split("\n")
+        if len(rows) < 3 or not re.fullmatch(r"\|(?: --- \|){2,}", rows[1]):
+            continue
+        if len(found) >= len(records):
+            die("Markdown'daki tablo sayısı raporla uyuşmuyor.")
+        found.append(block_record(records[len(found)]["page"], text))
+        del rows[1]
+
+        def unpipe(m):
+            if m[0] == r"\|":
+                return "|"
+            return " " if m[0] == "|" else m[0]
+        parts[i] = re.sub(r"\\.|\|", unpipe, "\n".join(rows))
+    return "\n\n".join(parts), found != records
+
+
 def cmd_verify(args):
     if not os.path.isfile(args.md):
         die(f"dosya bulunamadı: {args.md}")
@@ -1752,13 +1955,30 @@ def cmd_verify(args):
     dropped, by_page = report.get("dropped", []), collections.defaultdict(list)
     for d in dropped + report.get("doubled", []):
         by_page[d["p"]].append(d)
+    recognized = report.get("ocr_blocks", [])
+    md = without_ocr(md, recognized, report.get("page_markers", False))
+    md, table_changed = flatten_tables(md, report.get("tables", []))
     plain = md_plain(restore_colons(md, report.get("colons", {})), report.get("raw_text", False), foreign, report.get("block_kinds", ""))
     b = clean(plain, ignore)
     orders, engine = reference_pages(args.pdf, first, last)
     if pdf_stamp(args.pdf) != stamp:
         die("PDF doğrulama sırasında değişti; dosyaları denetle.")
     r = compare(orders, by_page, b, ignore, report.get("dehyphenate", False), foreign)
+    if recognized:
+        print(f"UYARI: s. {page_list(rec['page'] for rec in recognized)} yerel OCR metni değişmemiş. "
+              "Bu bloklar karşılaştırma dışı. Tanınan metni PDF görüntüsünden denetle.")
     if r["a"] == 0:
+        if recognized:
+            if report["image_only_pages"]:
+                print(f"UYARI: s. {page_list(report['image_only_pages'])} OCR ile ek metin alınamadı.")
+            if report["broken_pages"]:
+                print(f"UYARI: s. {page_list(report['broken_pages'])} bozuk, okunamadı.")
+            if truncated or report["truncated"]:
+                print("UYARI: PDF'in sonu eksik.")
+            if b:
+                die("OCR blokları dışında karşılaştırılamayan metin var. PDF görüntüsünü denetle.")
+            print("Sonuç: GÖRSEL KONTROL GEREKLİ (OCR için bağımsız başvuru metni yok)")
+            sys.exit(1)
         die("başvuru metni boş: PDF'te metin katmanı yok ya da okunamadı; karşılaştırma yapılamadı.")
     kinds = {"kenar": "üst/altbilgi", "drop": "--drop", "icindekiler": "içindekiler", "dondurulmus": "döndürülmüş"}
     counts = collections.Counter(d["k"] for d in dropped)
@@ -1796,6 +2016,8 @@ def cmd_verify(args):
         print(f"  … {hidden} fark daha var; --show {max(len(r['diffs']), len(r['moved']))} ile hepsi görünür")
 
     warns = []
+    if table_changed:
+        warns.append("tablo içeriği veya hücre düzeni dönüştürmeden sonra değişmiş, PDF'ten denetle")
     if not engine:
         warns.append("pdftotext yok: metin, onu çıkaran motorun kendisiyle karşılaştırıldı; motorun atladığı harf görünmez")
     if any(SCRIPT_DIGITS.search(text) for text in miss + extra):
@@ -1807,7 +2029,7 @@ def cmd_verify(args):
     if foreign and (pictures := pages_without_text(args.pdf, orders[0])):
         warns.append(f"s. {page_list(pictures)} yalnız görsel ya da bozuk; PDF'te metinleri yok, Markdown'da olup olmadıkları denetlenmedi")
     if report.get("image_only_pages"):
-        warns.append(f"s. {page_list(report['image_only_pages'])} yalnız görsel; metinleri iki tarafta da yok")
+        warns.append(f"s. {page_list(report['image_only_pages'])} yalnız görsel veya az metinli; görüntüdeki yazı denetlenmedi")
     if report.get("broken_pages"):
         warns.append(f"s. {page_list(report['broken_pages'])} bozuk, okunamadı; metinleri Markdown'da yok")
     if report.get("ocr_pages"):
@@ -1832,17 +2054,20 @@ def cmd_verify(args):
         print("UYARI: " + w)
     ratio = r["loss"] / r["a"]
     longest = max((max(len(d["miss"]), len(d["extra"])) for d in r["diffs"]), default=0)
-    if longest >= 40 or ratio >= 0.001 and r["loss"] > 10 or ratio >= 0.1:      # kısa belgede birkaç karakter de çoktur
+    if table_changed or longest >= 40 or ratio >= 0.001 and r["loss"] > 10 or ratio >= 0.1:
         verdict = "BAŞARISIZ"
     elif moved > 0.02 * r["a"]:
         verdict = "SIRA FARKI (aynı metin, farklı sırada: çok sütun ya da başvuru sırası; gözle denetle)"
-    elif r["loss"] or r["moved"] or warns:
+    elif r["loss"] or r["moved"] or warns or recognized:
         verdict = "KABUL EDİLEBİLİR (her farkı ve uyarıyı oku, açıkla)"
     else:
         verdict = "TAM EŞLEŞME"
-    print(f"Sonuç: {verdict} — fark oranı %{100 * ratio:.4f}")
+    scope = " (yalnız PDF metin katmanı)" if recognized else ""
+    print(f"Sonuç: {verdict}{scope} — fark oranı %{100 * ratio:.4f}")
     print("Not: bu denetim metnin eksiksizliğini ölçer; paragraf sınırlarını, başlık düzeylerini, sözcük arası "
           "boşlukları ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez.")
+    if report.get("tables"):
+        print("Not: tablodaki değerlerin doğru hücrelere yerleştiğini PDF görüntüsünden denetle.")
     sys.exit(0 if verdict.startswith(("TAM", "KABUL")) else 1)
 
 
@@ -1871,6 +2096,9 @@ def main():
     c.add_argument("--dehyphenate", action="store_true", help="satır sonu tirelemesini birleştir (tireyi siler)")
     c.add_argument("--page-markers", action="store_true", help="<!-- s. N --> sayfa işaretleri ekle")
     c.add_argument("--raw-text", action="store_true", help="Markdown kaçışı ve kalın/italik işareti kullanma")
+    c.add_argument("--ocr", action="store_true", help="taranmış sayfaları yerel Tesseract ile oku")
+    c.add_argument("--ocr-lang", help="--ocr dili (varsayılan tur, ör. tur+eng)")
+    c.add_argument("--tables", action="store_true", help="basit çizgili tabloları Markdown tablosu olarak aktar")
     c.add_argument("--title", help="ön maddeye yazılacak başlık")
     c.set_defaults(fn=cmd_convert)
     v = sub.add_parser("verify", help="çıktıyı PDF metniyle karşılaştır")

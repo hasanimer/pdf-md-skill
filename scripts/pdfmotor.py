@@ -14,7 +14,7 @@ import atexit, collections, ctypes, functools, hashlib, io, itertools, math, ope
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = ["Document", "Page", "PdfError"]
 
 BOLD_NAME = re.compile(r"bold|black|heavy|semibd|demi(?!r)|kal.{0,2}n\b|(?:^|-)medi(?:$|[^u])"
@@ -39,9 +39,12 @@ class Page:
     Her parça {"x0","y0","x1","y1","base","size","spans"}; her span {"text","size","font","bold","ital"}.
     rotated: yatay olmayan metinler. images: [(sayfanın kapladığı oranı, kimliği)]; kimlik alınamazsa None.
     hidden: görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı). grids: çizgili
-    tablo sayısı. broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur, boyutu A4 varsayılır.
+    tablo adayı sayısı. grid_bounds: adayların alanı [(x0, y0, x1, y1), ...].
+    grid_boxes: tam ızgaraların sütun ve satır sınırları [(xs, ys), ...], artan sırada.
+    broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur, boyutu A4 varsayılır.
     """
-    __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids", "broken")
+    __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids",
+                 "grid_bounds", "grid_boxes", "broken")
 
 
 def _bare(name, ret=None, *args):
@@ -185,9 +188,10 @@ class Document:
 
     @_guarded
     def page(self, number, grids=False):
-        """Bir sayfanın metni. grids: çizgili tabloları da say. Olmayan sayfa IndexError yükseltir."""
+        """Bir sayfanın metni. grids: çizgili tabloları say, tam ızgaraların sınırlarını bul. Olmayan sayfa IndexError yükseltir."""
         out = Page()
         out.number, out.pieces, out.rotated, out.images, out.hidden, out.grids = number, [], [], [], 0, 0
+        out.grid_bounds, out.grid_boxes = [], []
         out.width, out.height, out.broken = 595.0, 842.0, False
         try:
             page = self._load(number)
@@ -200,7 +204,8 @@ class Document:
             leaves = list(_leaves(page.raw, c.FPDFPage_CountObjects, _page_object))
             out.images = [_image(o, view, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_IMAGE]
             if grids:
-                out.grids = _count_grids(view, [(o, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_PATH])
+                out.grid_bounds, out.grid_boxes = _grids(view, [(o, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_PATH])
+                out.grids = len(out.grid_bounds)
             texts = [o for o, kind, _ in leaves if kind == c.FPDF_PAGEOBJ_TEXT]
             unseen = {_address(o) for o in texts if _mode(o) == c.FPDF_TEXTRENDERMODE_INVISIBLE}
             chars = self._chars(page, texts)
@@ -767,15 +772,43 @@ def _assemble(chars, view, cuts=()):
     return pieces, [t.strip() for t in rotated if t.strip()]
 
 
-def _count_grids(view, paths):
-    """Çizgili tablo sayısı: en az üç yatay ve üç dikey çizginin kesiştiği öbekler."""
+def _grid_axis(lines):
+    """Aynı sınırı oluşturan hücre kenarlarını birleştir. Arada açıklık varsa hücreler birleşik olabilir."""
+    bounds = []
+    for at, low, high in sorted(lines):
+        if not bounds or at - bounds[-1][0] > 1:
+            bounds.append((at, []))
+        bounds[-1][1].append((low, high))
+    if len(bounds) < 3 or any(b[0] - a[0] <= 8 for a, b in zip(bounds, bounds[1:])):
+        return []
+    whole = []
+    for at, spans in bounds:
+        spans.sort()
+        start, end = spans[0]
+        for low, high in spans[1:]:
+            if low > end + 1:
+                return []
+            end = max(end, high)
+        whole.append((at, start, end))
+    return whole
+
+
+def _grids(view, paths):
+    """En az üç yatay ve üç dikey çizginin kesiştiği öbekleri say. Yalnız tam ızgaraların sınırlarını ver."""
     x, y = ctypes.c_float(), ctypes.c_float()
-    lines, px, py = [], ctypes.byref(x), ctypes.byref(y)        # lines: (yatay mı, sabit koordinat, baş, son)
+    px, py = ctypes.byref(x), ctypes.byref(y)
+    fill, stroke = ctypes.c_int(), ctypes.c_int()
+    color = [ctypes.c_uint() for _ in range(4)]
+    across, down, limited = [], [], False
     for obj, form in paths:
         m = c.FS_MATRIX()
         c.FPDFPageObj_GetMatrix(obj, m)
+        drawn = (c.FPDFPath_GetDrawMode(obj, fill, stroke) and stroke.value
+                 and c.FPDFPageObj_GetStrokeColor(obj, *color) and color[3].value)
+        count = c.FPDFPath_CountSegments(obj)
+        limited |= count > 2000
         prev = start = None
-        for i in range(min(c.FPDFPath_CountSegments(obj), 2000)):
+        for i in range(min(count, 2000)):
             seg = _segment(obj, i)
             _segment_point(seg, px, py)
             point = view.point(*form.on_point(m.a * x.value + m.c * y.value + m.e, m.b * x.value + m.d * y.value + m.f))
@@ -788,11 +821,15 @@ def _count_grids(view, paths):
             for (ax, ay), (bx, by) in ends:
                 level = abs(ay - by) < 1
                 at, low, high, long = (ay, *sorted((ax, bx)), view.width) if level else (ax, *sorted((ay, by)), view.height)
+                clipped = low < -1 or high > long + 1 or not 0 <= at <= (view.height if level else view.width)
                 low, high = max(low, 0), min(high, long)        # kesim alanının dışı görünmez, orada kesişim aranmaz
                 if (level or abs(ax - bx) < 1) and high - low > 8:
-                    lines.append((level, at, low, high))
+                    lines = across if level else down
+                    if len(lines) < 1500:
+                        lines.append((at, low, high, drawn, clipped))
+                    else:
+                        limited = True
             prev = point
-    across, down = [ln for ln in lines if ln[0]][:1500], [ln for ln in lines if not ln[0]][:1500]
     group = list(range(len(across) + len(down)))
 
     def find(i):
@@ -801,11 +838,29 @@ def _count_grids(view, paths):
             i = group[i]
         return i
 
-    for i, (_, y, x0, x1) in enumerate(across):
-        for j, (_, x, y0, y1) in enumerate(down, len(across)):
+    for i, (y, x0, x1, _, _) in enumerate(across):
+        for j, (x, y0, y1, _, _) in enumerate(down, len(across)):
             if x0 - 2 <= x <= x1 + 2 and y0 - 2 <= y <= y1 + 2:
                 group[find(i)] = find(j)
-    sets = collections.defaultdict(lambda: (set(), set()))
-    for i, (_, at, *_rest) in enumerate(across + down):
-        sets[find(i)][i >= len(across)].add(round(at / 3))
-    return sum(len(h) >= 3 and len(v) >= 3 for h, v in sets.values())
+    sets = collections.defaultdict(lambda: ([], []))
+    for i, line in enumerate(across + down):
+        sets[find(i)][i >= len(across)].append(line)
+    bounds, boxes = [], []
+    for pair in sets.values():
+        if any(len({round(line[0] / 3) for line in lines}) < 3 for lines in pair):
+            continue
+        # Tam hücre düzeni belirlenemese de tabloyu üstbilgiden ayıran alanı koru.
+        bounds.append((min(ln[1] for ln in pair[0]), min(ln[1] for ln in pair[1]),
+                       max(ln[2] for ln in pair[0]), max(ln[2] for ln in pair[1])))
+        if limited or any(line[4] for lines in pair for line in lines):
+            continue        # çizimin yalnız bir bölümüne bakarak hücre sınırı çıkarılmaz
+        h, v = (_grid_axis(line[:3] for line in lines if line[3]) for lines in pair)
+        if not h or not v or (len(h) - 1) * (len(v) - 1) > 10000:
+            continue
+        if all(abs(low - other[0][0]) <= 1 and abs(high - other[-1][0]) <= 1
+               for lines, other in ((h, v), (v, h)) for _, low, high in lines):
+            boxes.append(([x for x, _, _ in v], [y for y, _, _ in h]))
+    # Küçük bir tablo büyük bir tablonun içinde kalabilir. Aynı metni iki kez alma.
+    boxes.sort(key=lambda b: (b[1][0], b[0][0]))
+    return bounds, [(xs, ys) for xs, ys in boxes if not any(
+        xs is not x and xs[0] < x[-1] and x[0] < xs[-1] and ys[0] < y[-1] and y[0] < ys[-1] for x, y in boxes)]

@@ -10,7 +10,7 @@
 
 Mevzuat, karar derlemesi, tez ve rapor gibi uzun Türkçe metinler için geliştirildi. Bilgisayarınızda, komut satırından çalışır; araç belgeyi hiçbir yere göndermez ([Claude Code ile kullanım](#claude-code-ile-isteğe-bağlı) bunun dışındadır).
 
-**Bilmeniz gereken iki sınır:** Taranmış, yani sayfaları resim olan PDF'leri okuyamaz (OCR yapmaz); tek sütunlu belgeler içindir ([hangi belgeler?](#hangi-belgeler-için)). Doğrulama metnin eksiksizliğini ölçer, başlıkların doğru seçilip seçilmediğini ölçmez; onlara siz bakarsınız.
+En iyi sonuç tek sütunlu, metin katmanlı belgelerde alınır. **`--ocr`** taranmış sayfalardaki yazıyı yerel Tesseract ile okur. **`--tables`** basit çizgili tabloları Markdown tablosuna dönüştürür. İkisi de isteğe bağlıdır. Tarama hatalarını, başlıkları ve hücrelerin yerini PDF'ten denetleyin.
 
 [Hızlı başlangıç](#hızlı-başlangıç) · [Fark raporu](#fark-raporu) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Sınırlar](#bilinen-sınırlar) · [English](#english)
 
@@ -78,13 +78,14 @@ Sonuç: KABUL EDİLEBİLİR (her farkı ve uyarıyı oku, açıkla) — fark ora
 | `TAM EŞLEŞME` | Metinde fark yok, uyarı yok | Atılan satırların listesine, başlıklara ve belgedeki görsellere göz atın |
 | `KABUL EDİLEBİLİR` | Az fark ya da bir uyarı var | Farkların **hepsini** okuyun |
 | `SIRA FARKI` | Metnin %2'den çoğu başka sırada; belge çok sütunlu olabilir | Sırayı gözle denetleyin, `EKSİK` ve `FAZLA` satırlarını da okuyun |
-| `BAŞARISIZ` | Fark çok ya da uzun | Nedenini bulmadan çıktıyı kullanmayın |
+| `BAŞARISIZ` | Fark çok ya da uzun veya üretilen tablo sonradan değişmiş | Nedenini bulmadan çıktıyı kullanmayın |
+| `GÖRSEL KONTROL GEREKLİ` | OCR ile okunan metni karşılaştıracak bağımsız metin katmanı yok | Çıktıyı sayfa görüntüleriyle karşılaştırın |
 
 **`KABUL EDİLEBİLİR` "sorun yok" demek değildir.** Sonuç fark oranına göre verilir ve tek bir rakamın değişmesi oranı çok az oynatır: yukarıdaki örnekte para cezası bin kat küçülmüştür.
 
 **Liste kısaltılmış olabilir.** `verify` her türden yalnız en büyük 8 farkı yazar; tek rakamlık fark bu listeye giremeyebilir. Sonda `… fark daha var` yazıyorsa komutu orada verilen `--show` sayısıyla yeniden çalıştırın.
 
-**Doğrulama neyi ölçmez?** Başlık düzeylerini, paragraf sınırlarını, sözcük arası boşlukları ve bilerek atılan satırların doğru seçilip seçilmediğini. Görsellerin içindeki yazıyı da görmez: sayfaya resim olarak yapıştırılmış bir tablo ya da kaşe Markdown'a geçmez, sonuç yine `TAM EŞLEŞME` olabilir. Bunlara gözle bakmak gerekir.
+**Doğrulama neyi ölçmez?** Başlık düzeylerini, paragraf sınırlarını, sözcük arası boşlukları, hücrelerin yerini ve bilerek atılan satırların doğru seçilip seçilmediğini. Metinli bir sayfaya resim olarak yapıştırılmış tablo ya da kaşe Markdown'a geçmese bile sonuç `TAM EŞLEŞME` olabilir. Bunlara gözle bakmak gerekir.
 
 Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1'dir.
 
@@ -93,9 +94,10 @@ Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1
 | Belge | Durum |
 |---|---|
 | Bilgisayarda hazırlanmış (taranmamış), tek sütunlu PDF | Uygundur |
-| Taranmış, metni seçilemeyen PDF | Uygun değildir. Örneğin [Marker](https://pypi.org/project/marker-pdf/) denenebilir |
+| Taranmış veya kısmen taranmış PDF | `convert --ocr` ile deneyin. Özellikle tarihleri ve tutarları sayfa görüntüsünden kontrol edin |
 | OCR'dan geçmiş tarama (sayfa resimdir ama metni seçilebilir) | `probe` `UYGUN DEĞİL` der. Yine de dönüştürebilirsiniz, ama doğrulama OCR'ın harfleri doğru okuyup okumadığını göremez; birkaç sayfayı görüntüyle karşılaştırın |
-| Çok sütunlu ya da tablo yoğun PDF | Uygun değildir; çizgisiz tabloyu `probe` gözden kaçırabilir. Örneğin [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) denenebilir |
+| Metin katmanlı, çizgili tablolar | `convert --tables` ile deneyin. İlk satır sütun başlıkları olur |
+| Birleşik hücreler, çizgisiz tablolar veya çok sütunlu PDF | Metin sırası ve hücreler için elle kontrol gerekir. [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) da denenebilir |
 | Parolayla açılan PDF | Açılmaz; parolasız kopya gerekir |
 
 `probe` belgeyi inceler ve şunları yazar: başlık sandığı yazı stilleri (`16b` = 16 punto kalın) ile önerdiği düzeyler, atacağı üst ve altbilgiler, uyarılar ve `UYGUN` ya da `UYGUN DEĞİL` sonucu. Başlıkları doğrulayan bir adım olmadığından bu listeye dönüştürmeden önce bakın. Sonuç `UYGUN DEĞİL` ise uyarının başındaki büyük harfli sözcüğü [SKILL.md](SKILL.md) dosyasının 2. adımındaki tabloda bulun; ne yapılacağı orada yazar.
@@ -129,6 +131,12 @@ scoop install git uv poppler
 
 Kurulumdan sonra yeni bir terminal açın; açık olan terminal `uv` komutunu bulamayabilir. Ardından [hızlı başlangıcı](#hızlı-başlangıç) izleyin. Aracı güncellemek için depo klasöründe `git pull` yeterlidir.
 
+### İsteğe bağlı OCR kurulumu
+
+Tarama okuyacaksanız [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) ve belgenin dil paketini kurun. Örneğin Ubuntu veya Debian'da `sudo apt install tesseract-ocr tesseract-ocr-tur`, macOS'ta Homebrew ile `brew install tesseract tesseract-lang` kullanabilirsiniz. Windows'ta Tesseract'ı `PATH`'e ekleyin ve dil verilerinde `tur.traineddata` bulunduğundan emin olun.
+
+`tesseract --list-langs` çıktısında Türkçe için `tur` görünmelidir. Betik dil paketi indirmez. Sayfa görüntüsünü bellekte Tesseract'a verir.
+
 ### Yalnız metin çıkarma motoru: `pdfmotor`
 
 Kendi Python programınızda PDF'ten konumlu ve stilli metin okumak için:
@@ -159,6 +167,9 @@ Sık gereken seçenekler:
 
 | Seçenek | Ne yapar |
 |---|---|
+| `--ocr` | Tarama olarak algılanan sayfaları Türkçe okur |
+| `--ocr-lang tur+eng` | `--ocr` ile Türkçe ve İngilizceyi birlikte kullanır. İki dil paketi de kurulu olmalı |
+| `--tables` | Tam çizgili basit tabloların satır ve sütunlarını korur |
 | `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
 | `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
 | `--headings "16b=1,13b=2,22b=0"` | Yanlış seçilen başlık düzeyini düzeltir: 16 punto kalın 1. düzey, 13 punto kalın 2. düzey, 22 punto kalın başlık değil |
@@ -171,6 +182,23 @@ Başlık ve üstbilgi seçeneklerini önce `probe` ile deneyebilirsiniz. Tümü:
 
 `verify` başka bir aracın ürettiği Markdown'ı da PDF'iyle karşılaştırır. O zaman atılan üstbilgiler ve yeniden biçimlenen tablolar da fark sayılır, sonuç çoğu kez `BAŞARISIZ` ya da `SIRA FARKI` çıkar; sonuca değil fark listesine bakın.
 
+### Taranmış sayfalar ve çizgili tablolar
+
+Örneğin Türkçe bir belgenin hem taranmış ekleri hem de metin katmanlı tabloları varsa
+
+```bash
+uv run scripts/pdf2md.py convert belge.pdf belge-md --ocr --tables --page-markers
+uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
+```
+
+**Taramalar.** `--ocr` yalnız seçilen aralıktaki tarama adaylarını okur. Normal metni ve mevcut OCR katmanını korur. Tek tük görünmez harf içeren taramaları yeniden okuyabilir. Yeni metni `<!-- OCR s. 2 -->` ve `<!-- /OCR -->` arasında satır satır yazar. Sayfadaki damga gibi kısa metinleri de korur. Birebir aynı satırı iki kez yazmaz, farklı okunan bir damga tekrarlanabilir. Boş sonuçları sayfa numarasıyla bildirir. Tesseract veya dil paketi eksikse ya da işlem hata verirse çıktı yazmaz.
+
+`verify` rapordaki sayfa ve içerik özetiyle OCR bloklarının değişip değişmediğini kontrol eder. Harflerin doğru tanındığını bu şekilde doğrulayamaz. Karma belgede yalnız PDF'in kendi metin katmanını karşılaştırır ve OCR kullanılan çıktıya `TAM EŞLEŞME` vermez. Karşılaştırılabilir metin kalmadıysa `GÖRSEL KONTROL GEREKLİ` yazar ve 1 koduyla çıkar. Rapordaki `ocr_pages` mevcut görünmez katmanı, `ocr_blocks` yeni okunan sayfaları belirtir.
+
+**Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan, çizgileri PDF'te ayrı birer çizim olan tam ızgaraları işler. İlk satırı başlık yapar, boş hücreleri korur ve hücredeki `|` işaretini `\|` olarak yazar. Çok satırlı hücrelerde satırları boşlukla birleştirir. Taramadaki çizgilerden tablo kurmaz. Belirsiz hücrelerde metni normal akışta tutar. `counts.tables` dönüştürülen tablo sayısıdır. `table_fallback_pages` biçimlendirilemeyen tablo adaylarının sayfalarını listeler. Çizgisiz tablolar hiç algılanmayabilir.
+
+`verify` tablo metnini PDF ile karşılaştırır. Üretilen tabloyu sonradan değiştirirseniz, bütün rakamların sırası aynı kalsa bile hücre kayması olabileceği için `BAŞARISIZ` sonucu verir. Bu kontrol ilk dönüşümün doğru hücreleri seçtiğini kanıtlamaz. `--raw-text` ile `--tables` veya `--ocr` birlikte kullanılamaz.
+
 ## Nasıl çalışır
 
 ```mermaid
@@ -178,6 +206,10 @@ flowchart TD
     PDF[PDF] --> M["pdfmotor (PDFium)"]
     PDF --> P["pdftotext (Poppler)"]
     M --> C["convert: başlık, paragraf, üstbilgi"]
+    M --> T["--tables ile çizgili tablolar"]
+    T --> C
+    PDF --> O["--ocr ile yerel Tesseract"]
+    O --> C
     C --> MD[Markdown]
     MD --> V["verify: karakter karakter karşılaştırma"]
     P --> V
@@ -194,9 +226,9 @@ flowchart TD
 
 **Dönüştürmede**
 
-- OCR yapmaz: metin katmanı olmayan taramadan metin çıkmaz.
+- OCR özel olarak açılır. Metinli sayfalardaki tek tek resimleri okumaz. Düşük çözünürlük, eğik sayfa ve el yazısı hatalara yol açabilir.
 - Başlıkları, düzeylerini ve paragraf sınırlarını yazı tipinden ve konumdan tahmin eder; yanılabilir. Başlıkları gövdeyle aynı yazı stilinde olan belgede hiç başlık çıkmayabilir; o zaman `convert` `Başlıklar    : yok` yazar. Uzun bir başlığın hemen altındaki numarasız ikinci başlık ona yapışabilir.
-- Tablolar düz metne dönüşür, görseller aktarılmaz.
+- `--tables` olmadan tablolar düz metne dönüşür. Görseller aktarılmaz.
 - Yan yazılmış metin aktarılmaz. `probe` sayfasıyla bildirir; `verify` atılan satırlar arasında gösterir, ancak uzunsa ayrıca uyarır.
 - Arapça ve İbranice alıntıların harfleri ters ya da karışık sırada çıkabilir; bunları PDF'ten denetleyin.
 - Dipnotlar sayfadaki yerlerinde kalır. Sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir. Dipnot işaretleri `<sup>` olur. Yalnızca yazı konumuyla oluşturulan üst ve alt simgeler düz metne katılabilir. Metinde ayrı karakter olarak bulunan `²` veya `₂` gibi rakamları `verify` ayırt eder ve örneğin `10²` yerine `102` yazıldığında uyarır.
@@ -215,6 +247,7 @@ flowchart TD
 - `scripts/pdf2md.py`: `probe`, `convert` ve `verify` komutları
 - `scripts/pdfmotor.py`: metin çıkarma motoru; `pyproject.toml` onu `pdfmotor` adıyla paketler
 - `scripts/karsilastir.py`: `verify`ın karşılaştırması
+- `scripts/yerel_ocr.py` sayfaları bellekte Tesseract'a iletir
 - `SKILL.md`: Claude Code'un izlediği adımlar
 - `tests/`: örnek PDF'lerini kendisi üreten testler
 
@@ -226,7 +259,7 @@ uv run tests/test_pdf2md.py
 uv run tests/test_motor.py
 ```
 
-GitHub'da dönüştürücü eski ve yeni Poppler'la Ubuntu'da, motor paketi Linux, macOS ve Windows'ta sınanır. Testler örnek PDF'leri PyMuPDF (AGPL-3.0) ile çizer; araç çalışırken onu kurmaz ve kullanmaz.
+GitHub'da dönüştürücü eski ve yeni Poppler'la Ubuntu'da, motor paketi Linux, macOS ve Windows'ta sınanır. Gerçek OCR testi için Tesseract ve `tur` gerekir. Eksikse bu test atlanır. Testler örnek PDF'leri PyMuPDF (AGPL-3.0) ile çizer. Araç çalışırken onu kurmaz ve kullanmaz.
 
 Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-skill/issues) açarak bildirebilirsiniz. Kayıtlar herkese açıktır: gizli ya da kişisel veri içeren belgeyi eklemeyin, `verify` çıktısında belgeden parçalar bulunduğunu da unutmayın.
 
@@ -246,7 +279,7 @@ Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-
 
 It was developed for long Turkish texts such as legislation, court decisions, theses and reports. Messages and the detailed documentation are in Turkish. The tool runs on your own machine and sends documents nowhere ([use with Claude Code](#claude-code-optional) is the exception).
 
-**Two limits to know first:** it does no OCR and is meant for single-column documents; and verification covers the text, not whether headings were chosen correctly ([limits](#limits)).
+Single-column documents work best. Use `convert --ocr` for scanned pages and `--tables` for simple ruled tables. Check the recognised text, cell positions and heading levels against the page images.
 
 ### Quick start
 
@@ -277,14 +310,17 @@ uv run scripts/pdf2md.py convert document.pdf output
 uv run scripts/pdf2md.py verify output/document.md document.pdf
 ```
 
-`probe` says whether the document is suitable (`UYGUN`) or not (`UYGUN DEĞİL`). `verify` ends with one of four verdicts:
+`probe` assesses suitability for the default conversion. For scans, install Tesseract and the relevant language data. Run `tesseract --list-langs` to check availability. The default is Turkish (`tur`). For English, add `--ocr --ocr-lang eng` to the conversion command. Only pages detected as scans are sent to local Tesseract. Use `--tables` to preserve simple vector grids, including empty cells. The first row becomes the header. Neither option can be combined with `--raw-text`.
+
+`verify` reports the following verdicts.
 
 | Verdict | Meaning | Exit code |
 |---|---|---|
 | `TAM EŞLEŞME` | No differences in the text, no warnings | 0 |
 | `KABUL EDİLEBİLİR` | A few differences, or a warning. Read every one: a single wrong digit still lands here | 0 |
 | `SIRA FARKI` | More than 2% of the text is in a different order, usually a multi-column page. Check the order by eye and read the missing and extra text too | 1 |
-| `BAŞARISIZ` | Failed: too many differences, or a long one | 1 |
+| `BAŞARISIZ` | Too many differences, a long difference, or a table changed after conversion | 1 |
+| `GÖRSEL KONTROL GEREKLİ` | Only OCR text is available. Compare with the page images | 1 |
 
 In the report ([sample](#fark-raporu)), `EKSİK` marks text missing from the Markdown, `FAZLA` extra text, `YERİ FARKLI` text in a different place, `UYARI` a warning, and `s. 17` is the page. Only the 8 largest differences of each kind are listed, so a one-digit change can be left out; add `--show 200` to see more.
 
@@ -308,11 +344,11 @@ The repository is also a Claude Code skill. Clone it into `~/.claude/skills/pdf-
 
 ### Limits
 
-- No OCR. A scan without a text layer yields no text; for a scan with an OCR layer, only the transfer is checked, not whether the OCR read the letters correctly.
+- OCR is optional. Verification checks the integrity of locally recognised blocks and compares the original text layer separately. It cannot assess recognition accuracy. Check numbers and dates against page images.
 - Verification does not check heading levels, paragraph boundaries, spacing between words, or whether the lines dropped on purpose were chosen correctly. It cannot see text inside images. Check those by eye.
 - Verification distinguishes `12∙500` and `12•500` from `12500`. When editing Markdown, write a literal multiplication asterisk as `\*`. Two unescaped asterisks on a line can mark italic text.
 - Headings are inferred and can be wrong. If they are set in the same style as the body text, none may be found.
-- Multi-column and table-heavy documents are out of scope. `probe` reports columns and ruled tables, but can miss tables without ruling lines. Tables become plain text; images and rotated text are left out.
+- Merged cells, unruled grids and complex layouts can fall back to plain text. Check table placement and column order manually. Images and rotated text are left out.
 - Letters of Arabic and Hebrew quotations can come out reversed or in the wrong order. Check them against the PDF.
 - In short fill-in forms, correct output can be marked `BAŞARISIZ`, because `pdftotext` skips letters such as `İ`, `ğ` and `ı` that the field's font lacks.
 

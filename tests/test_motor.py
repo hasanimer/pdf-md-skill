@@ -577,7 +577,13 @@ def test_grids(tmp):
     def frame(page):
         page.draw_rect(pymupdf.Rect(60, 60, 500, 700))
         page.draw_line((72, 90), (300, 90))
-    assert first_page(drawn(tmp, table), grids=True).grids == 1
+    path = drawn(tmp, table)
+    with pdfmotor.Document(path) as doc:
+        default = doc.page(1)
+        assert default.grid_boxes == default.grid_bounds == []
+        page, = doc.pages(grids=True)
+        assert page.grid_bounds == [(72, 100, 400, 180)]
+        assert page.grids == 1 and page.grid_boxes == [([72, 154, 236, 318, 400], [100, 120, 140, 160, 180])]
     assert first_page(drawn(tmp, frame), grids=True).grids == 0
 
 
@@ -589,7 +595,47 @@ def test_grids_outside_the_crop(tmp):
             page.draw_line((72 + 82 * i, 100), (72 + 82 * i, 180))
     for top, count in ((300, 0), (130, 1), (90, 1)):
         path = drawn(tmp, table, finish=lambda doc: doc[0].set_cropbox(pymupdf.Rect(0, top, 595, 842)))
-        assert first_page(path, grids=True).grids == count, top
+        page = first_page(path, grids=True)
+        assert page.grids == count, top
+        assert page.grid_boxes == ([([72, 154, 236, 318, 400], [10, 30, 50, 70, 90])] if top == 90 else []), top
+
+
+def test_grid_cell_edges(tmp):
+    """Hücreler ayrı kutularla çizilmişse ortak kenar bir kez alınır. Görünmez çizgiler sınır sayılmaz."""
+    def cells(p, **style):
+        for x in (100, 150):
+            for y in (100, 140):
+                p.draw_rect(pymupdf.Rect(x, y, x + 50, y + 40), **style)
+    path = drawn(tmp, cells, finish=lambda doc: doc[0].set_rotation(90))
+    page = first_page(path, grids=True)
+    assert page.grid_boxes == [([662, 702, 742], [100, 150, 200])], page.grid_boxes
+    for style in ({"color": None, "fill": (0.9, 0.9, 0.9)}, {"stroke_opacity": 0}):
+        page = first_page(drawn(tmp, lambda p: cells(p, **style)), grids=True)
+        assert page.grids == 1 and not page.grid_boxes
+
+
+def test_incomplete_grids(tmp):
+    """Birleşik hücre, çizgi ortasında boşluk ya da kenardan taşma varsa tablo sayılır ama sınırları verilmez."""
+    def table(p):
+        p.draw_rect(pymupdf.Rect(100, 100, 300, 300))
+        p.draw_line((100, 200), (300, 200))
+        for start, end in segments:
+            p.draw_line((200, start), (200, end))
+    for segments in (((100, 200),), ((100, 180), (220, 300)), ((90, 300),)):
+        page = first_page(drawn(tmp, table), grids=True)
+        assert page.grids == 1 and not page.grid_boxes, segments
+        assert page.grid_bounds == [(100, min(start for start, _ in segments), 300, 300)]
+
+
+def test_nested_grids(tmp):
+    """İç içe iki ızgaraya ayrı ayrı metin atanamaz. Sayfadaki bağımsız üçüncü tablonun sınırları korunur."""
+    def draw(p):
+        for left, top, size in ((100, 100, 120), (120, 120, 30), (100, 500, 120)):
+            p.draw_rect(pymupdf.Rect(left, top, left + size * 2, top + size * 2))
+            p.draw_line((left + size, top), (left + size, top + size * 2))
+            p.draw_line((left, top + size), (left + size * 2, top + size))
+    page = first_page(drawn(tmp, draw), grids=True)
+    assert page.grids == 3 and page.grid_boxes == [([100, 220, 340], [500, 620, 740])], page.grid_boxes
 
 
 def test_names_are_unique():
@@ -1000,6 +1046,7 @@ def test_images_and_tables_inside_a_form_object(tmp):
             page.show_pdf_page(pymupdf.Rect(x, y, x + 297.5, y + 421), inner, 0)
     page = first_page(drawn(tmp, four), grids=True)
     assert page.grids == 4 and [round(share, 2) for share, _ in page.images] == [0.25] * 4, (page.grids, page.images)
+    assert len(page.grid_boxes) == 4 and page.grid_boxes[-1] == ([350, 400, 450, 500], [471, 491, 511, 531]), page.grid_boxes
     keys = {key for _, key in page.images}
     assert len(keys) == 1 and isinstance(next(iter(keys))[2], str), keys
 
@@ -1094,9 +1141,10 @@ def test_broken_page_is_reported(tmp):
     with open(path, "wb") as f:         # ikinci sayfanın nesnesi null olur
         f.write(data[:start] + b"\nnull".ljust(end - start - 1) + b"\n" + data[end:])
     with pdfmotor.Document(path) as doc:
-        pages = list(doc.pages())
+        pages = list(doc.pages(grids=True))
         assert not doc.save_visible(os.path.join(tmp, "gorunen.pdf")) and not doc.is_blank(2)
     assert [page.broken for page in pages] == [False, True, False] and not pages[1].pieces and pages[2].pieces
+    assert not pages[1].grid_boxes
 
 
 def test_markdown_is_stripped_without_losing_text():
