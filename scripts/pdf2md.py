@@ -39,6 +39,8 @@ RTL = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff](?:[^\w\n]*[\u0590-\
 SUPERSCRIPT = re.compile(r"(?=.*[\d*∗†‡])[\d*∗†‡,()\s]{1,9}$")
 BAND = 0.12             # sayfanın üst ve alt kuşağı (üstbilgi/altbilgi aranır)
 WIDE_BAND = 0.2         # metin alanı dar sayfada altbilgi bu kuşağa da girer
+MAX_TABLE_CELLS = 10000  # HTML tablosu yazılırken ve raporu okunurken aynı sınır
+CELL_STYLE = re.compile(r"</?(?:strong|em|sup)>")
 
 
 def size_key(size):
@@ -244,7 +246,7 @@ def table_regions(page):
     return ordered
 
 
-def table_rows(page):
+def table_rows(page, join_tables=False):
     """Görsel satırları oluşturmadan önce yan yana tabloların parçalarını ayır."""
     regions = table_regions(page)
     groups, outside, blocked = [[] for _ in regions], [], set()
@@ -266,7 +268,7 @@ def table_rows(page):
             outside.extend(pieces)
         elif pieces:
             local, columns = page_rows(pieces)
-            table = ruled_table(page, local, *grid) if grid else None
+            table = ruled_table(page, local, *grid, join_tables=join_tables) if grid else None
             uncertain |= columns and table is None
             blocks.append((top, local, table))
     plain, multicol = page_rows(outside)
@@ -279,7 +281,7 @@ def table_rows(page):
     return rows, multicol or uncertain, tables
 
 
-def read_pages(path, first, last, tables=False):
+def read_pages(path, first, last, tables=False, join_tables=False):
     """Sayfaların satırları ve özellikleri: [(satırlar, {no, rotated, multicol, images, hidden})]."""
     out = []
     with Document(path) as doc:
@@ -288,7 +290,7 @@ def read_pages(path, first, last, tables=False):
                     "hidden": page.hidden, "broken": page.broken}
             if page.grids:
                 info["grids"] = page.grids
-                rows, info["multicol"], info["tables"] = table_rows(page)
+                rows, info["multicol"], info["tables"] = table_rows(page, join_tables)
             else:
                 rows, info["multicol"] = page_rows(page.pieces)
             lines = [build_line(r, page.number, page.height) for r in rows]
@@ -301,13 +303,14 @@ def read_pages(path, first, last, tables=False):
     return out
 
 
-def extract(path, first, last, tables=False):
+def extract(path, first, last, tables=False, join_tables=False):
     span, workers = last - first + 1, min(8, os.cpu_count() or 1)
     if span < 150 or workers < 2:
-        return read_pages(path, first, last, tables)
+        return read_pages(path, first, last, tables, join_tables)
     starts = range(first, last + 1, 50)         # uzun belge: sayfalar çekirdeklere dağıtılır
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
-        parts = pool.map(read_pages, itertools.repeat(path), starts, (min(s + 49, last) for s in starts), itertools.repeat(tables))
+        parts = pool.map(read_pages, itertools.repeat(path), starts, (min(s + 49, last) for s in starts),
+                         itertools.repeat(tables), itertools.repeat(join_tables))
         return [page for part in parts for page in part]
 
 
@@ -874,9 +877,15 @@ def markdown_table(cells):
     return "\n".join(rows)
 
 
-def ruled_table(page, rows, xs, ys, spans):
+def ruled_table(page, rows, xs, ys, spans, *, join_tables=False):
     """Metni yalnız görünen kenarlara göre ayır. Birleşimde her parça sol üst hücreye yazılır."""
     cells, owners = _grid_cells(len(ys) - 1, len(xs) - 1, spans)
+    top, bottom = ys[0] <= 0.15 * page.height, ys[-1] >= 0.85 * page.height
+    candidate = (join_tables and (top or bottom) and page.grids == 1 and not page.broken
+                 and page.hidden <= 0.5 and not page.rotated
+                 and not any(r == 0 and h > 1 for (r, _), (h, _) in spans.items()))
+    # Sonraki sayfada birleşim çıkabilir. Markdown'ı çözmek yerine HTML'i de kaynaktan üret.
+    html_cells = [row.copy() for row in cells] if candidate and not spans else cells
     for row in rows:
         band = bisect.bisect_right(ys, row["base"]) - 1
         pieces = collections.defaultdict(list)
@@ -897,18 +906,29 @@ def ruled_table(page, rows, xs, ys, spans):
             text = render(line["spans"], False, False, html_cell=bool(spans))
             if text:
                 cells[r][col] = (cells[r][col] + " " + text).strip()
+            if html_cells is not cells:
+                rich = render(line["spans"], False, False, html_cell=True)
+                html_cells[r][col] = (html_cells[r][col] + " " + rich).strip()
     if not any(cells[0]) or not any(any(row) for row in cells[1:]) or sum(map(any, zip(*cells))) < 2:
         return None
     text = html_table(cells, spans) if spans else markdown_table(cells)
     edge = None
-    # Başlık yerine tekrarlanan bir veri satırını kaldırmamak için en az iki yazılı sütun ara.
-    if (page.grids == 1 and not spans and not page.broken and page.hidden <= 0.5 and not page.rotated
-            and sum(any(ch.isalpha() for ch in re.sub(r"</?sup>", "", cell)) for cell in cells[0]) >= 2):
-        total = any(re.fullmatch(r"(?:genel\s+toplam|toplam|grand\s+total|total)\s*:?", cell.strip("* "), re.I)
-                    for cell in cells[-1])
+    if candidate and sum(any(ch.isalpha() for ch in s) for s in row_labels(html_cells, owners, 0)) >= 2:
+        total = any(re.fullmatch(r"(?:genel\s+toplam|toplam|grand\s+total|total)\s*:?", s, re.I)
+                    for s in row_labels(html_cells, owners, len(cells) - 1))
+        rich = text if spans else html_table(html_cells, {})
         edge = {"bounds": (page.width, page.height, *xs), "header_end": ys[1],
-                "top": ys[0] <= 0.15 * page.height, "bottom": ys[-1] >= 0.85 * page.height and not total}
+                "top": top, "bottom": bottom and not total, "header": rich.split("\n", 2)[1],
+                "html": rich, "columns": len(cells[0]), "data_rows": len(cells) - 1}
     return text, table_layout(cells, spans) if spans else {}, edge
+
+
+def row_labels(cells, owners, row):
+    """Yatay başlığı bir kez say. Önceki satırdan uzanan dikey toplamı da oku."""
+    for col in range(len(cells[row])):
+        r, c = owners.get((row, col), (row, col))
+        if c == col:
+            yield html.unescape(CELL_STYLE.sub("", cells[r][c])).strip()
 
 
 def table_lines(pages, info, keep_rx, drop_rx):
@@ -935,39 +955,72 @@ def table_lines(pages, info, keep_rx, drop_rx):
     return replacements, fallback
 
 
+def marker_position(row, as_html):
+    """İlk veri hücresinin içi. Satır veya sütun birleştirilmişse etiket daha uzundur."""
+    if not as_html:
+        return 2 if row.startswith("| ") else None
+    cell = re.match(r'<tr><td(?: rowspan="[0-9]+")?(?: colspan="[0-9]+")?>', row)
+    return cell.end() if cell else None
+
+
+def joined_table(group, markers, as_html):
+    """Bir kez başlık yaz. Veri satırlarının birleşimlerini çıktıdaki konumlarına taşı."""
+    rows, parts, spans = [], [], []
+    offset = 0
+    for block in group:
+        page = block["page"]
+        text = block["edge"]["html"] if as_html else block["text"]
+        lines = text.split("\n")
+        if as_html:
+            lines.pop()  # </table> yalnız sonda yazılır
+        count = block["edge"]["data_rows"]
+        parts.append({**block_record(page, text), "data_rows": count})
+        if offset:
+            lines = lines[2:]  # <table> ve başlık veya Markdown başlığı ve ayracı
+            if markers:
+                pos = marker_position(lines[0], as_html)
+                lines[0] = lines[0][:pos] + f"<!-- s. {page} --> " + lines[0][pos:]
+        for span in block["layout"].get("merged_cells", []):
+            if not offset or span["row"] > 1:
+                spans.append({**span, "row": span["row"] + offset})
+        rows.extend(lines)
+        offset += count
+    layout = {"parts": parts}
+    if as_html:
+        layout.update(rows=offset + 1, columns=group[0]["edge"]["columns"], merged_cells=spans)
+        rows.append("</table>")
+    return {**group[0], "text": "\n".join(rows), "last": group[-1]["page"], "layout": layout}
+
+
 def join_table_pages(blocks, markers):
     """Ardışık sayfalardaki tekil tabloları ilk parçanın başlığı ve sütunlarıyla karşılaştır."""
     output, start = [], 0
     while start < len(blocks):
         first = blocks[start]
         edge = first.get("edge")
+        as_html = "merged_cells" in first.get("layout", {})
         stop = start + 1
         if edge and edge["bottom"]:
-            header = first["text"].partition("\n")[0]
+            rows = 1 + edge["data_rows"]
             while stop < len(blocks):
                 prev, current = blocks[stop - 1], blocks[stop]
                 other = current.get("edge")
                 if (not other or not other["top"] or not prev["edge"]["bottom"]
                         or current["page"] != prev["page"] + 1
-                        or current["text"].partition("\n")[0] != header
+                        or other["header"] != edge["header"]
                         or len(edge["bounds"]) != len(other["bounds"])
                         or any(abs(x - y) > 2 for x, y in zip(edge["bounds"], other["bounds"]))):
                     break
+                rich = as_html or "merged_cells" in current["layout"]
+                if rich and (rows + other["data_rows"]) * edge["columns"] > MAX_TABLE_CELLS:
+                    break
+                as_html = rich
+                rows += other["data_rows"]
                 stop += 1
         if stop == start + 1:
             output.append(first)
         else:
-            rows, parts = [], []
-            for block in blocks[start:stop]:
-                lines = block["text"].split("\n")
-                page = block["page"]
-                parts.append({**block_record(page, block["text"]), "data_rows": len(lines) - 2})
-                if rows:
-                    lines = lines[2:]   # yalnız başlık ve Markdown ayracı yineleniyor
-                    if markers:
-                        lines[0] = f"| <!-- s. {page} --> " + lines[0][2:]
-                rows.extend(lines)
-            output.append({**first, "text": "\n".join(rows), "last": page, "layout": {"parts": parts}})
+            output.append(joined_table(blocks[start:stop], markers, as_html))
         start = stop
     return output
 
@@ -1352,7 +1405,7 @@ def checked_layout(record):
     """Boyutları ve çakışmaları, hücre sayısına bağlı bellek ayırmadan önce denetle."""
     rows, cols = record.get("rows"), record.get("columns")
     if (type(rows) is not int or type(cols) is not int or min(rows, cols) < 2
-            or rows * cols > 10000 or not isinstance(record.get("merged_cells"), list)):
+            or rows * cols > MAX_TABLE_CELLS or not isinstance(record.get("merged_cells"), list)):
         return None
     covered, occupied = set(), set()
     for span in record["merged_cells"]:
@@ -1412,7 +1465,7 @@ def valid_table_parts(report, excluded, ocr_count):
             return False
         if "parts" in record:
             parts = record["parts"]
-            if (page == previous or "merged_cells" in record or not isinstance(parts, list) or len(parts) < 2
+            if (page == previous or not isinstance(parts, list) or len(parts) < 2
                     or page + len(parts) - 1 > report["last_page"]):
                 return False
             for number, part in enumerate(parts, page):
@@ -1420,6 +1473,15 @@ def valid_table_parts(report, excluded, ocr_count):
                         or number in excluded or not valid_digest(part.get("sha256"))
                         or type(part.get("data_rows")) is not int or not 1 <= part["data_rows"] < 5000):
                     return False
+            if "merged_cells" in record:
+                # Başlık ve her sayfanın verisi kendi satır aralığında kalır.
+                ends = list(itertools.accumulate((p["data_rows"] for p in parts), initial=1))
+                if ends[-1] != record["rows"]:
+                    return False
+                for span in record["merged_cells"]:
+                    row = span["row"]
+                    if row + span["rowspan"] - 1 > ends[bisect.bisect_left(ends, row)]:
+                        return False
             joined += 1
             end = page + len(parts) - 1
         previous = page
@@ -1734,7 +1796,8 @@ def prepare(args, doc):
         k, v = item.split("=")
         overrides[parse_key(k)] = int(v)
     keep_rx, drop_rx = compile_all(args.keep, "--keep"), compile_all(args.drop, "--drop")
-    pages, info = map(list, zip(*extract(args.pdf, first, last, getattr(args, "tables", False))))
+    pages, info = map(list, zip(*extract(args.pdf, first, last, getattr(args, "tables", False),
+                                         getattr(args, "join_tables", False))))
     tables, fallback = table_lines(pages, info, keep_rx, drop_rx)
     rotated = [(page["no"], text) for page in info for text in page["rotated"]]
     every = [ln for lines in pages for ln in lines]
@@ -2366,40 +2429,51 @@ def without_ocr(md, records, markers):
     return "\n\n".join(remaining)
 
 
-def flatten_html_table(text, record):
+def flatten_html_table(text, record, markers):
     """Yalnız ürettiğimiz tablo biçimini çöz. Hücredeki gerçek '<' işaretleri hâlâ kaçışlıdır."""
     spans = {(s["row"] - 1, s["column"] - 1): (s["rowspan"], s["colspan"]) for s in record["merged_cells"]}
     empty, _ = _grid_cells(record["rows"], record["columns"], spans)
-    unstyled = re.sub(r"</?(?:em|strong|sup)>", "", text)
+    unstyled = CELL_STYLE.sub("", text)
+    # İşaretin tam konumunu ve sayfa numarasını aşağıda parça özetleriyle denetle.
+    if "parts" in record and markers:
+        unstyled = re.sub(r"<!-- s\. [0-9]+ --> ", "", unstyled)
     skeleton = re.sub(r"(?<=>)[^<\n]+(?=<)", "", unstyled)
     if skeleton != html_table(empty, spans):
-        return None
+        return text, True
+    changed = False
+    if "parts" in record:
+        rows, changed = restore_table_parts(text.split("\n")[:-1], record["parts"], markers, as_html=True)
+        unstyled = CELL_STYLE.sub("", "\n".join(rows))
     # Tablo etiketleri boşluğa dönüşür. Satır başı '-' ve '#' liste veya başlık olmasın.
     plain = re.sub(r"<[^>]+>", " ", unstyled)
-    return escape_md(html.unescape(plain))
+    return escape_md(html.unescape(plain)), changed
 
 
-def restore_table_parts(rows, parts, markers):
+def restore_table_parts(rows, parts, markers, *, as_html=False):
     """Karşılaştırma için başlığı sayfa başlarına geri koy. Rapor metin kaynağı değildir."""
+    header = rows[1] if as_html else rows[0]
     if sum(part["data_rows"] for part in parts) != len(rows) - 2:
-        return [rows[0], *rows[2:]], True
+        return [header, *rows[2:]], True
     restored, start, matches = [], 2, 0
     for part in parts:
         end = start + part["data_rows"]
         body = rows[start:end]
         if start > 2 and markers:
-            prefix = f"| <!-- s. {part['page']} --> "
-            if not body[0].startswith(prefix):
-                return [rows[0], *rows[2:]], True
-            body[0] = "| " + body[0][len(prefix):]
+            marker = f"<!-- s. {part['page']} --> "
+            pos = marker_position(body[0], as_html)
+            if pos is None or not body[0].startswith(marker, pos):
+                return [header, *rows[2:]], True
+            body[0] = body[0][:pos] + body[0][pos + len(marker):]
         text = "\n".join([*rows[:2], *body])
+        if as_html:
+            text += "\n</table>"
         matches += block_record(part["page"], text)["sha256"] == part["sha256"]
-        restored.append(rows[0])
+        restored.append(header)
         restored.extend(body)
         start = end
     # Tek hücre düzenlendiyse diğer parçalar başlığı hâlâ doğrular. Fark listesine hayalî başlık kaybı ekleme.
     if not matches:
-        return [rows[0], *rows[2:]], True
+        return [header, *rows[2:]], True
     return restored, matches != len(parts)
 
 
@@ -2420,15 +2494,14 @@ def flatten_tables(md, records, markers=False):
             die("Markdown'daki tablo sayısı raporla uyuşmuyor.")
         record = records[found]
         found += 1
-        if (block_record(record["page"], text)["sha256"] != record["sha256"]
-                or is_html != ("merged_cells" in record)):
+        if block_record(record["page"], text)["sha256"] != record["sha256"]:
             changed = True
+        if is_html != ("merged_cells" in record):
+            changed = True
+            continue
         if is_html:
-            plain = flatten_html_table(text, record) if "merged_cells" in record else None
-            if plain is None:
-                changed = True
-            else:
-                parts[i] = plain
+            parts[i], mismatch = flatten_html_table(text, record, markers)
+            changed |= mismatch
             continue
         if "parts" in record:
             rows, mismatch = restore_table_parts(rows, record["parts"], markers)
@@ -2636,7 +2709,7 @@ def main():
     c.add_argument("--tables", action="store_true", help="çizgili tabloları ve dikdörtgen birleşik hücreleri aktar, "
                    "taranmış sayfalar için --ocr da ekle")
     c.add_argument("--join-tables", action="store_true",
-                   help="--tables seçeneğini aç ve ardışık sayfalarda aynı başlıkla devam eden basit metin tablolarını birleştir")
+                   help="--tables seçeneğini aç ve ardışık sayfalarda aynı başlıkla devam eden metin tablolarını birleştir")
     c.add_argument("--ocr-check-numbers", action="store_true",
                    help="--ocr --tables ile taranmış tablolarda rakam içeren hücreleri yeniden oku ve farkları bildir")
     c.add_argument("--title", help="ön maddeye yazılacak başlık")
