@@ -848,6 +848,24 @@ def table_lines(pages, info, keep_rx, drop_rx):
     return replacements, fallback
 
 
+def scanned_table_text(table):
+    """Markdown tablolarında birleşik hücre varsa tabloyu HTML ile yaz."""
+    if not table.grid.spans:
+        return markdown_table([[escape_md(cell) for cell in row] for row in table.cells])
+    lines = ["<table>"]
+    for r, row in enumerate(table.cells):
+        tag = "th" if r == 0 else "td"
+        parts = []
+        for c, cell in enumerate(row):
+            if cell is None:
+                continue
+            height, width = table.grid.spans.get((r, c), (1, 1))
+            attrs = (f' rowspan="{height}"' if height > 1 else "") + (f' colspan="{width}"' if width > 1 else "")
+            parts.append(f"<{tag}{attrs}>{html.escape(cell, quote=False)}</{tag}>")
+        lines.append("<tr>" + "".join(parts) + "</tr>")
+    return "\n".join([*lines, "</table>"])
+
+
 def ocr_content(result, native, keep_rx, drop_rx):
     """Önce özgün satırları süz. Eksilen bir satırın hücrelerini tablo aracılığıyla geri koyma."""
     extra = []
@@ -861,15 +879,21 @@ def ocr_content(result, native, keep_rx, drop_rx):
         else:
             extra.append(protect_start(escape_md(line)))
 
-    def prose(lines):
-        return "  \n".join(filter(None, lines))
+    parts, formatted, start = [], [], 0
+    for table in result.tables:
+        if all(extra[table.start:table.end]):
+            parts.append("  \n".join(filter(None, extra[start:table.start])))
+            parts.append(scanned_table_text(table))
+            formatted.append(table)
+            start = table.end
+    parts.append("  \n".join(filter(None, extra[start:])))
+    return "\n\n".join(filter(None, parts)), formatted
 
-    if result.table:
-        start, end, cells = result.table
-        if all(extra[start:end]):
-            table = markdown_table([[escape_md(cell) for cell in row] for row in cells])
-            return "\n\n".join(filter(None, (prose(extra[:start]), table, prose(extra[end:])))), True
-    return prose(extra), False
+
+def ocr_table_record(page, index, table):
+    return {"page": page, "table": index, "rows": len(table.cells), "columns": len(table.cells[0]),
+            "merged_cells": [{"row": r + 1, "column": c + 1, "rowspan": h, "colspan": w}
+                             for (r, c), (h, w) in sorted(table.grid.spans.items())]}
 
 
 def add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback):
@@ -884,14 +908,18 @@ def add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback):
                                         check_numbers=args.ocr_check_numbers):
             native = collections.Counter(" ".join(ln["text"].split()) for ln in pages[number - info[0]["no"]])
             text, formatted = ocr_content(result, native, keep_rx, drop_rx)
-            if result.candidate and not formatted:
+            if result.candidate and (not formatted or len(formatted) < len(result.tables)):
                 fallback.append(number)
             if text:
                 additions[number] = standalone(number, "ocr", f"<!-- OCR s. {number} -->\n{text}\n<!-- /OCR -->")
                 if formatted:
-                    additions[number]["block"]["ocr_table"] = result.uncertain
+                    block = additions[number]["block"]
+                    block["ocr_tables"] = [ocr_table_record(number, i, t) for i, t in enumerate(formatted, 1)]
+                    block["uncertain"] = [
+                        {"page": number, **({"table": i} if len(formatted) > 1 else {}), "row": r + 1, "column": c + 1}
+                        for i, t in enumerate(formatted, 1) for r, c in sorted(t.uncertain)]
                     if result.read_numbers is not None:
-                        additions[number]["block"]["number_checks"] = result.read_numbers()
+                        block["number_checks"] = result.read_numbers(formatted)
             # Sonraki sayfayı açmadan önce bu sayfanın görüntüsünü serbest bırak.
             result.read_numbers = None
     except OcrError as exc:
@@ -1190,6 +1218,50 @@ def valid_digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
+def ocr_layout(report, pages):
+    """Raporun her tablosu için boyutlar ve birleşik hücrelerin kapladığı ek konumlar."""
+    if "ocr_tables" not in report and not pages:
+        return {}
+    records = report.get("ocr_tables", [])
+    counts = report.get("counts")
+    if not isinstance(records, list) or not isinstance(counts, dict) or type(counts.get("tables")) is not int:
+        return None
+    expected = counts["tables"] - len(report.get("tables", []))
+    if "ocr_tables" not in report:  # Önceki sürüm sayfada yalnız bir tablo yazıyordu.
+        return {(page, 1): None for page in pages} if expected == len(pages) else None
+    if expected != len(records):
+        return None
+    layout, totals = {}, collections.Counter()
+    previous, index = 0, 0
+    for record in records:
+        if not isinstance(record, dict) or any(type(record.get(k)) is not int for k in ("page", "table", "rows", "columns")):
+            return None
+        page, rows, cols = record["page"], record["rows"], record["columns"]
+        index = index + 1 if page == previous else 1
+        totals[page] += rows * cols
+        if (page < previous or page not in pages or record["table"] != index or index > 64
+                or min(rows, cols) < 2 or totals[page] > 10000 or not isinstance(record.get("merged_cells"), list)):
+            return None
+        previous = page
+        covered, occupied = set(), set()
+        for span in record["merged_cells"]:
+            keys = ("row", "column", "rowspan", "colspan")
+            if not isinstance(span, dict) or any(type(span.get(k)) is not int or span[k] < 1 for k in keys):
+                return None
+            r, c, h, w = (span[k] for k in keys)
+            if h * w == 1 or r + h - 1 > rows or c + w - 1 > cols:
+                return None
+            for i in range(r, r + h):
+                for j in range(c, c + w):
+                    if (i, j) in occupied:
+                        return None
+                    occupied.add((i, j))
+                    if (i, j) != (r, c):
+                        covered.add((i, j))
+        layout[page, index] = rows, cols, covered
+    return layout if set(totals) == pages else None
+
+
 def valid_report(report):
     """Doğrulama ve eski çıktıları temizleme kararlarında kullanılan alanları denetle."""
     if not isinstance(report, dict) or not valid_digest(report.get("pdf_sha256")):
@@ -1222,6 +1294,9 @@ def valid_report(report):
             or scanned_tables != sorted(set(scanned_tables)) or not set(scanned_tables).issubset(recognized):
         return False
     table_pages = set(scanned_tables)
+    layout = ocr_layout(report, table_pages)
+    if layout is None:
+        return False
     for key in ("ocr_low_confidence_cells", "ocr_number_checks"):
         cells = report.get(key, [])
         if not isinstance(cells, list):
@@ -1231,7 +1306,15 @@ def valid_report(report):
             if (not isinstance(cell, dict) or not in_range(cell.get("page")) or cell["page"] not in table_pages
                     or any(type(cell.get(k)) is not int or cell[k] < 1 for k in ("row", "column"))):
                 return False
-            pos = cell["page"], cell["row"], cell["column"]
+            page, row, col = cell["page"], cell["row"], cell["column"]
+            table = cell.get("table", 1)
+            if (type(table) is not int or (page, table) not in layout
+                    or ((page, 2) in layout) != ("table" in cell)):
+                return False
+            size = layout[page, table]
+            if size and (row > size[0] or col > size[1] or (row, col) in size[2]):
+                return False
+            pos = page, table, row, col
             if pos in seen:
                 return False
             seen.add(pos)
@@ -1661,11 +1744,18 @@ def cmd_probe(args):
 # ---------------------------------------------------------------- convert
 
 def warn_ocr_cells(report):
+    def location(cell):
+        table = f" tablo {cell['table']}" if "table" in cell else ""
+        return f"s. {cell['page']}{table} satır {cell['row']} sütun {cell['column']}"
+
     def warn(cells, message, field):
         if cells:
-            examples = ", ".join(f"s. {u['page']} satır {u['row']} sütun {u['column']}" for u in cells[:5])
+            examples = ", ".join(map(location, cells[:5]))
             print(f"UYARI        : {len(cells)} hücrede {message} ({examples}). Ayrıntılar raporda {field} alanında.")
 
+    merged = sum(len(t["merged_cells"]) for t in report.get("ocr_tables", []))
+    if merged:
+        print(f"Birleşik     : {merged} birleşik hücre HTML tablosunda. Sınırlarını PDF görüntüsünden denetle.")
     warn(report.get("ocr_low_confidence_cells"), "OCR güveni düşük", "ocr_low_confidence_cells")
     if "ocr_number_checks" in report:
         checks = report["ocr_number_checks"]
@@ -1740,18 +1830,19 @@ def cmd_convert(args):
     if args.ocr:
         report.update(ocr_lang=args.ocr_lang or "tur", ocr_blocks=ocr_blocks, page_markers=args.page_markers)
     if args.tables:
-        scanned_tables = [b for b in blocks if "ocr_table" in b]
+        table_blocks = [b for b in blocks if "ocr_tables" in b]
+        scanned_tables = [table for b in table_blocks for table in b["ocr_tables"]]
         report["counts"]["tables"] = len(tables) + len(scanned_tables)
-        # OCR bloğunda tablonun önündeki ve arkasındaki yazılar ayrı birer paragraftır.
-        report["counts"]["paragraphs"] += sum(b["text"].count("\n\n") - 1 for b in scanned_tables)
+        # Her OCR bloğu önce bir paragraf sayıldı. Boş satırla ayrılan parçalardan tabloları düş.
+        report["counts"]["paragraphs"] += sum(b["text"].count("\n\n") for b in table_blocks) - len(scanned_tables)
         report.update(tables=tables, table_fallback_pages=st["table_fallback"])
         if args.ocr:
-            report["ocr_table_pages"] = [b["page"] for b in scanned_tables]
-            report["ocr_low_confidence_cells"] = [{"page": b["page"], "row": r, "column": c}
-                                                  for b in scanned_tables for r, c in b["ocr_table"]]
+            report["ocr_tables"] = scanned_tables
+            report["ocr_table_pages"] = [b["page"] for b in table_blocks]
+            report["ocr_low_confidence_cells"] = [cell for b in table_blocks for cell in b["uncertain"]]
             if args.ocr_check_numbers:
                 report["ocr_number_checks"] = [{"page": b["page"], **check}
-                                               for b in scanned_tables for check in b["number_checks"]]
+                                               for b in table_blocks for check in b["number_checks"]]
     if nfiles:
         report["index_sha256"] = output_sha256(files["00-icindekiler.md"])
         report["section_sha256"] = {name: output_sha256(text) for name, text in files.items() if name.startswith("bolumler/")}
@@ -2204,7 +2295,8 @@ def main():
     c.add_argument("--raw-text", action="store_true", help="Markdown kaçışı ve kalın/italik işareti kullanma")
     c.add_argument("--ocr", action="store_true", help="taranmış sayfaları yerel Tesseract ile oku")
     c.add_argument("--ocr-lang", help="--ocr dili (varsayılan tur, ör. tur+eng)")
-    c.add_argument("--tables", action="store_true", help="basit çizgili tabloları aktar, taramalar için --ocr da ekle")
+    c.add_argument("--tables", action="store_true", help="çizgili tabloları aktar, taramalardaki çoklu tablolar ve "
+                   "birleşik hücreler için --ocr da ekle")
     c.add_argument("--ocr-check-numbers", action="store_true",
                    help="--ocr --tables ile taranmış tablolarda rakam içeren hücreleri yeniden oku ve farkları bildir")
     c.add_argument("--title", help="ön maddeye yazılacak başlık")

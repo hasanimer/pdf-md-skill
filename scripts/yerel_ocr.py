@@ -7,20 +7,35 @@ from functools import partial
 
 import pypdfium2 as pdfium
 
+from tarama_izgara import Grid, grid_candidates
+
 
 class OcrError(Exception):
     """İstenen OCR işlemi tamamlanamadı."""
 
 
 @dataclass
+class ScannedTable:
+    start: int  # Düz metinde [start, end) satırları
+    end: int
+    grid: Grid
+    cells: list[list[str | None]]  # None birleşik hücrenin devamı, "" gerçek boş hücre
+    uncertain: set[tuple[int, int]]
+    boxes: dict[tuple[int, int], tuple[int, int, int, int]]
+
+    def bounds(self, r, c):
+        height, width = self.grid.spans.get((r, c), (1, 1))
+        xs, ys = self.grid.xs, self.grid.ys
+        return xs[c], ys[r], xs[c + width], ys[r + height]
+
+
+@dataclass
 class PageText:
     lines: list[str]
     candidate: bool = False
-    # Düz metindeki [başlangıç, bitiş) satırları, hücreleri ve elle bakılacak (satır, sütun) çiftleri.
-    table: tuple[int, int, list[list[str]]] | None = None
-    uncertain: tuple[tuple[int, int], ...] = ()
-    # Satır filtrelerinden sonra tablo korunursa çağrılır.
-    read_numbers: Callable[[], tuple[dict, ...]] | None = None
+    tables: tuple[ScannedTable, ...] = ()
+    # Satır filtrelerinden sonra yalnız korunan tablolarla çağrılır.
+    read_numbers: Callable[[list[ScannedTable]], tuple[dict, ...]] | None = None
 
 
 def _run(command, label, image=None, *, timeout=None):
@@ -113,34 +128,37 @@ def _cell_image(pixels, width, dpi, bounds, box):
     return f"P5\n{right - left} {bottom - top}\n255\n".encode("ascii") + crop
 
 
-def _check_numbers(cells, boxes, uncertain, read_cell):
-    """Sayı içeren hücreleri tekrar oku. İkinci okuma da yanılabilir, ilk metni değiştirme."""
+def _check_numbers(read_cell, tables):
+    """Bütün tablolar aynı sayfa bütçesini paylaşır. İkinci okuma ilk metni değiştirmez."""
     deadline = time.monotonic() + _CHECK_SECONDS
-    targets = [(r, c) for r, c in boxes if any(ch.isdigit() for ch in cells[r][c])]
-    targets.sort(key=lambda rc: ((rc[0] + 1, rc[1] + 1) not in uncertain, rc))
+    targets = sorted(((r, c) not in table.uncertain, index, r, c)
+                     for index, table in enumerate(tables) for r, c in table.boxes
+                     if any(ch.isdigit() for ch in table.cells[r][c]))
     checks = []
-    for i, (r, c) in enumerate(targets):
+    for i, (_, index, r, c) in enumerate(targets):
+        table = tables[index]
         check = {"row": r + 1, "column": c + 1, "status": "skipped"}
+        if len(tables) > 1:
+            check["table"] = index + 1
         checks.append(check)
         remaining = deadline - time.monotonic()
         if i >= _MAX_CHECKS or remaining <= 0:
             continue
         try:
-            second = " ".join(read_cell(r, c, boxes[r, c], min(3, remaining)).split())
+            second = " ".join(read_cell(table.bounds(r, c), table.boxes[r, c], min(3, remaining)).split())
         except OcrError:
             second = ""
-        first = " ".join(cells[r][c].split())
+        first = " ".join(table.cells[r][c].split())
         if not second:
             check["status"] = "unreadable"
         elif first == second:
             check["status"] = "match"
         else:
             check.update(status="different", first=first, second=second)
-    return tuple(sorted(checks, key=lambda check: (check["row"], check["column"])))
+    return tuple(sorted(checks, key=lambda check: (check.get("table", 1), check["row"], check["column"])))
 
 
-def _positioned(tsv, xs, ys, pixels, width, dpi, *, read_cell=None):
-    """Tesseract sözcüklerini tam sığdıkları hücreye yerleştir. Belirsizlikte düz OCR'a dön."""
+def _words(tsv, width, height):
     rows = iter(tsv.splitlines())
     if next(rows, "").split("\t") != _HEADER:
         return None
@@ -157,66 +175,108 @@ def _positioned(tsv, xs, ys, pixels, width, dpi, *, read_cell=None):
             confidence = float(fields[10])
         except ValueError:
             return None
-        if not (0 <= x < x + w <= width and 0 <= y < y + h <= len(pixels) // width and 0 <= confidence <= 100):
+        if not (0 <= x < x + w <= width and 0 <= y < y + h <= height and 0 <= confidence <= 100):
             return None
         lines.setdefault(tuple(fields[1:5]), []).append((x, y, x + w, y + h, word, confidence))
 
-    before, inside, after, uncertain = [], [], [], set()
+    return lines
+
+
+def _fill_table(grid, lines, start, pixels, width, dpi, check_numbers):
+    """Birleşik hücreyi kapsadığı tüm konumlardan sol üst köşesine eşle."""
+    xs, ys = grid.xs, grid.ys
     cells = [[""] * (len(xs) - 1) for _ in range(len(ys) - 1)]
-    boxes = {}
-    for words in lines.values():
-        text = " ".join(word[4] for word in words)
-        if all(word[3] <= ys[0] for word in words):
-            before.append(text)
-        elif all(word[1] >= ys[-1] for word in words):
-            after.append(text)
-        else:
-            inside.append(text)
-            for x, y, right, bottom, word, confidence in words:
-                r, c = bisect.bisect_left(ys, y) - 1, bisect.bisect_left(xs, x) - 1
-                if not (0 <= r < len(ys) - 1 and 0 <= c < len(xs) - 1 and
-                        right < xs[c + 1] and bottom < ys[r + 1]):
-                    return None
-                cells[r][c] = (cells[r][c] + " " + word).strip()
-                if read_cell is not None:
-                    left, top, x2, y2 = boxes.get((r, c), (x, y, right, bottom))
-                    boxes[r, c] = min(left, x), min(top, y), max(x2, right), max(y2, bottom)
-                if confidence < 80:
-                    uncertain.add((r + 1, c + 1))
+    table = ScannedTable(start, start + len(lines), grid, cells, set(), {})
+    owners = {}
+    for (r, c), (h, w) in grid.spans.items():
+        for i in range(r, r + h):
+            for j in range(c, c + w):
+                if (i, j) != (r, c):
+                    owners[i, j] = r, c
+                    cells[i][j] = None
+    for words in lines:
+        for x, y, right, bottom, word, confidence in words:
+            pos = bisect.bisect_right(ys, y) - 1, bisect.bisect_right(xs, x) - 1
+            r, c = owners.get(pos, pos)
+            x1, y1, x2, y2 = table.bounds(r, c)
+            if not (x1 < x and y1 < y and right < x2 and bottom < y2):
+                return None
+            cells[r][c] = (cells[r][c] + " " + word).strip()
+            if check_numbers:
+                left, top, x2, y2 = table.boxes.get((r, c), (x, y, right, bottom))
+                table.boxes[r, c] = min(left, x), min(top, y), max(x2, right), max(y2, bottom)
+            if confidence < 80:
+                table.uncertain.add((r, c))
     if not any(cells[0]) or not any(any(row) for row in cells[1:]) or sum(map(any, zip(*cells))) < 2:
         return None
     for r, row in enumerate(cells):
         for c, cell in enumerate(row):
-            if not cell and _has_ink(pixels, width, dpi, xs[c], ys[r], xs[c + 1], ys[r + 1]):
+            if cell == "" and _has_ink(pixels, width, dpi, *table.bounds(r, c)):
                 return None
-    checks = partial(_check_numbers, cells, boxes, uncertain, read_cell) if read_cell is not None else None
-    return PageText(before + inside + after, True, (len(before), len(before) + len(inside), cells),
-                    tuple(sorted(uncertain)), checks)
+    return table
+
+
+def _region(word, grids):
+    """Çift indisler tablo dışı metin, tek indisler tablo. Yan yana tablolar tek OCR satırı olabilir."""
+    x, y, right, bottom = word[:4]
+    above = 0
+    beside = False
+    for index, grid in enumerate(grids):
+        if grid.ys[-1] <= y:
+            above += 1
+        elif grid.ys[0] < bottom:
+            if grid.xs[0] < x and right < grid.xs[-1] and grid.ys[0] < y and bottom < grid.ys[-1]:
+                return 2 * index + 1
+            beside = True
+    # Sınırda veya tablonun yanında kalan metnin sırasını tahmin etme.
+    return None if beside else 2 * above
+
+
+def _positioned(tsv, grids, pixels, width, dpi, *, read_cell=None):
+    lines = _words(tsv, width, len(pixels) // width)
+    if not lines:
+        return None
+    regions = [{} for _ in range(2 * len(grids) + 1)]
+    for key, words in lines.items():
+        for word in words:
+            index = _region(word, grids)
+            if index is None:
+                return None
+            regions[index].setdefault(key, []).append(word)
+
+    text, tables = [], []
+    for index, region in enumerate(regions):
+        groups = region.values()
+        if index % 2:
+            table = _fill_table(grids[index // 2], groups, len(text), pixels, width, dpi, read_cell is not None)
+            if table is None:
+                return None
+            tables.append(table)
+        elif 0 < index < len(regions) - 1:
+            # İki tablo arasında alt tablonun başlığı üst tablonun notundan önce okunmuş olabilir.
+            groups = sorted(groups, key=lambda words: min(w[1] for w in words))
+        text.extend(" ".join(word[4] for word in words) for words in groups)
+    checks = partial(_check_numbers, read_cell) if read_cell is not None else None
+    return PageText(text, True, tuple(tables), checks)
 
 
 def _read_page(page, exe, lang, label, tables, *, check_numbers=False):
     dpi, width, height, pixels = _render(page)
-    grid = None
-    if tables:
-        from tarama_izgara import grid_candidate
-        grid = grid_candidate(pixels, width, height, dpi)
+    grids = grid_candidates(pixels, width, height, dpi) if tables else None
     image = f"P5\n{width} {height}\n255\n".encode("ascii") + pixels
     command = [exe, "stdin", "stdout", "-l", lang, "--dpi", str(dpi)]
-    if grid and grid[0]:
-        xs, ys = grid
-
-        def read_cell(r, c, box, timeout):
-            bounds = xs[c], ys[r], xs[c + 1], ys[r + 1]
+    if grids:
+        def read_cell(bounds, box, timeout):
             pgm = _cell_image(pixels, width, dpi, bounds, box)
             return _run(command + ["--psm", "6"], label, pgm, timeout=timeout)
 
         # Dil verisinin yanında ayrıca bir configs/tsv dosyası gerekmesin.
         tsv = _run(command + ["-c", "tessedit_create_tsv=1"], label, image)
-        positioned = _positioned(tsv, xs, ys, pixels, width, dpi, read_cell=read_cell if check_numbers else None)
+        positioned = _positioned(tsv, grids, pixels, width, dpi, read_cell=read_cell if check_numbers else None)
         if positioned is not None:
             return positioned
     text = _run(command, label, image)
-    return PageText([line.strip() for line in text.splitlines() if line.strip()], candidate=grid is not None)
+    return PageText([line.strip() for line in text.splitlines() if line.strip()], candidate=grids is not None)
 
 
 def recognize(path, numbers, lang, *, tables=False, check_numbers=False):

@@ -1203,6 +1203,64 @@ def scanned_grid():
     return pixels
 
 
+def test_scanned_grids_order(tmp):
+    """Aynı hizadaki tablolar ortak satır ya da sütun sayılmadan okuma sırasıyla döner."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    from tarama_izgara import grid_candidates
+    pixels = scanned_grid()
+    xs, ys = [40, 140, 240, 340], [50, 110, 170, 230]
+    assert grid_candidates(b"\xff" * len(pixels), 400, 300, 150) is None
+    beside = b"".join(pixels[i:i + 400] * 2 for i in range(0, len(pixels), 400))
+    for image, dx, dy in ((pixels * 2, 0, 300), (beside, 400, 0)):
+        grids = grid_candidates(image, 400 + dx, 300 + dy, 150)
+        assert [(g.xs, g.ys, g.spans) for g in grids] == [
+            (xs, ys, {}), ([x + dx for x in xs], [y + dy for y in ys], {})]
+    # Sağ tablo birkaç piksel yukarıdaysa bile önce sol tablo gelir.
+    right = pixels[400 * 3:] + b"\xff" * (400 * 3)
+    image = b"".join(pixels[i:i + 400] + right[i:i + 400] for i in range(0, len(pixels), 400))
+    assert [g.xs[0] for g in grid_candidates(image, 800, 300, 150)] == [40, 440]
+
+
+def test_scanned_grids_spans(tmp):
+    """İkinci tablonun tam genişlikte başlığı ve iki satır yüksekliğinde son hücresi."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    from tarama_izgara import grid_candidates
+    pixels = scanned_grid()
+    for x in (140, 240):
+        pixels[51 * 400 + x:110 * 400 + x:400] = b"\xff" * 59
+    pixels[170 * 400 + 241:170 * 400 + 340] = b"\xff" * 99
+    first, second = grid_candidates(scanned_grid() + pixels, 400, 600, 150)
+    assert first.spans == {}
+    assert second.spans == {(0, 0): (1, 3), (1, 2): (2, 1)}
+
+
+def test_scanned_grids_rectangular_merge(tmp):
+    """İki yönlü birleşme yalnız dikdörtgeni tamamlıyorsa geçerli."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    from tarama_izgara import grid_candidates
+    pixels = scanned_grid()
+    pixels[51 * 400 + 140:110 * 400 + 140:400] = b"\xff" * 59
+    pixels[110 * 400 + 41:110 * 400 + 140] = b"\xff" * 99
+    assert grid_candidates(pixels, 400, 300, 150) == []  # L biçiminde
+    pixels[110 * 400 + 140:170 * 400 + 140:400] = b"\xff" * 60
+    pixels[110 * 400 + 141:110 * 400 + 240] = b"\xff" * 99
+    # Yazı birleşimin ortasındaki sanal kesişimden geçebilir.
+    pixels[110 * 400 + 132:110 * 400 + 148] = bytes(16)
+    grid, = grid_candidates(pixels, 400, 300, 150)
+    assert grid.spans == {(0, 0): (2, 2)}
+
+
+def test_scanned_grids_partial_edges(tmp):
+    """Kısmen silinmiş kenar ya da tek satırdaki kesik ayraç birleşme sayılmaz."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    from tarama_izgara import grid_candidates
+    for x, step in ((40, 1), (140, 1), (140, 10)):
+        pixels = scanned_grid()
+        for y in range(120, 161, step):
+            pixels[y * 400 + x] = 255
+        assert grid_candidates(pixels, 400, 300, 150) == [], (x, step)
+
+
 def test_scanned_grid_borders(tmp):
     """Kopuk veya birleşik hücrede ve yan yana tablolarda sınırlar uydurulmaz."""
     sys.path.insert(0, os.path.dirname(SCRIPT))
@@ -1229,6 +1287,19 @@ def test_scanned_grid_dashed(tmp):
         else:
             pixels[51 * 400 + 140:230 * 400 + 140:4000] = b"\xff" * 18
         assert grid_candidate(pixels, 400, 300, 150) == ([], [])
+
+
+def test_scanned_grid_short_dashes(tmp):
+    """Tamamı kısa kesiklerden oluşan iç ayraç, sütun veya satır kaybına yol açmasın."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    from tarama_izgara import grid_candidates
+    for offset, stride, size in ((400 * 50 + 140, 400, 60), (400 * 110 + 40, 1, 100)):
+        for dark, space in ((15, 5), (4, 4), (2, 6), (8, 12)):
+            pixels = scanned_grid()
+            for pos in range(1, 3 * size):
+                if pos % size and (pos - 1) % (dark + space) >= dark:
+                    pixels[offset + pos * stride] = 255
+            assert grid_candidates(pixels, 400, 300, 150) == [], (stride, dark, space)
 
 
 def scanned_words():
@@ -1261,15 +1332,17 @@ def test_scanned_table_uncertainty(tmp):
         with patch.object(yerel_ocr, "_render", return_value=(150, 400, 300, bytes(pixels))), \
                 patch.object(yerel_ocr, "_run", side_effect=[tsv, "Özet\nGider 35,00\nONAY"]) as ocr:
             result = yerel_ocr._read_page(None, "tesseract", "tur", "s. 1", True)
-        assert ocr.call_count == 2 and result.candidate and not result.table, result
+        assert ocr.call_count == 2 and result.candidate and not result.tables, result
         assert result.lines == ["Özet", "Gider 35,00", "ONAY"]
 
 
-def scanned_conversion(files, *opts, tsv=None, pixels=None, readings=()):
+def scanned_conversion(files, *opts, tsv=None, pixels=None, readings=(), width=400):
     sys.path.insert(0, os.path.dirname(SCRIPT))
     import pdf2md, yerel_ocr
     argv = [SCRIPT, "convert", *files[:2], "--ocr", "--tables", *opts]
     answers = iter(readings)
+    pixels = bytes(pixels or scanned_grid())
+    height = len(pixels) // width
 
     def recognize(command, label, image=None, *, timeout=None):
         if image is None:
@@ -1281,13 +1354,13 @@ def scanned_conversion(files, *opts, tsv=None, pixels=None, readings=()):
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        assert image.startswith(b"P5\n400 300\n255\n")
+        assert image.startswith(f"P5\n{width} {height}\n255\n".encode())
         if "tessedit_create_tsv=1" in command:
             return tsv or scanned_words()
         return "Özet\nGider 35,00\nONAY\n"
 
     with patch.object(sys, "argv", argv), patch.object(yerel_ocr.shutil, "which", return_value="tesseract"), \
-            patch.object(yerel_ocr, "_render", return_value=(150, 400, 300, bytes(pixels or scanned_grid()))), \
+            patch.object(yerel_ocr, "_render", return_value=(150, width, height, pixels)), \
             patch.object(yerel_ocr, "_run", recognize):
         pdf2md.main()
     return read(files[2]), json.loads(read(files[2][:-3] + ".rapor.json"))
@@ -1343,15 +1416,164 @@ def test_scanned_table_filters(tmp):
 
 
 def test_scanned_table_incomplete(tmp):
-    """Birleşik hücrede tablo uyarısı verilir. Sıradan bir taramada verilmez."""
+    """Kısmen silinmiş ayraçta tablo uyarısı verilir. Sıradan bir taramada verilmez."""
     files = draw_pdf(tmp, "eksik", 1, lambda p, n: grey(p, p.rect))
     pixels = scanned_grid()
-    pixels[51 * 400 + 140:110 * 400 + 140:400] = b"\xff" * 59
+    pixels[60 * 400 + 140:105 * 400 + 140:400] = b"\xff" * 45
     for image, expected in ((pixels, [1]), (b"\xff" * len(pixels), [])):
         text, report = scanned_conversion(files, pixels=image)
         assert report["table_fallback_pages"] == expected and report["ocr_table_pages"] == [], report
         assert report["counts"]["tables"] == 0 and "Gider 35,00" in text, text
         assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
+def two_scans(beside=False):
+    """Sağ ve sol tablo aynı TSV satırını paylaşabilir. Alt alta olanların arasında düz yazı var."""
+    pixels = scanned_grid()
+    header, *rows = scanned_words().splitlines()
+    lines = [header]
+    for line in rows:
+        lines.append(line if beside else line.replace("ONAY", "Ara not"))
+        if beside and line.endswith(("Özet", "ONAY")):
+            continue
+        fields = line.split("\t")
+        if beside:
+            fields[6] = str(int(fields[6]) + 400)
+        else:
+            fields[2] = str(int(fields[2]) + 4)
+            fields[7] = str(int(fields[7]) + 300)
+        fields[11] = {"Özet": "Devam", "Ad": "Cins", "İşlem": "Bedel", "12,00": "17,00",
+                      "35,00": "39,00"}.get(fields[11], fields[11])
+        lines.append("\t".join(fields))
+    image = b"".join(pixels[i:i + 400] * 2 for i in range(0, len(pixels), 400)) if beside else pixels * 2
+    return dict(tsv="\n".join(lines), pixels=image, width=800 if beside else 400)
+
+
+def test_scanned_tables_stacked(tmp):
+    files = draw_pdf(tmp, "iki", 1, lambda p, n: grey(p, p.rect))
+    text, report = scanned_conversion(files, "--page-markers", "--split-level", "1", **two_scans())
+    assert text.count("<!-- OCR s. 1 -->") == 1 and text.count("| --- | --- | --- |") == 2
+    assert "35,00 |\n\nAra not  \nDevam\n\n| Cins" in text and "39,00 |\n\nONAY" in text, text
+    assert any("Ara not" in read(f) and "39,00" in read(f) for f in Path(files[1], "bolumler").glob("*.md"))
+    assert report["counts"]["tables"] == 2 and report["counts"]["paragraphs"] == 3
+    assert report["ocr_table_pages"] == [1] and report["table_fallback_pages"] == []
+    assert report["ocr_tables"] == [{"page": 1, "table": i, "rows": 3, "columns": 3, "merged_cells": []}
+                                    for i in (1, 2)]
+    assert "OCR metni" in replaced(files, ("39,00", "37,00"))[0]
+
+
+def test_scanned_tables_beside(tmp):
+    """İki tablonun aynı konumdaki düşük güvenli hücrelerini birbirine karıştırma."""
+    files = draw_pdf(tmp, "yanyana", 1, lambda p, n: grey(p, p.rect))
+    text, report = scanned_conversion(files, "--ocr-check-numbers", **two_scans(True),
+                                      readings=["12,00 TL", "15,00 TL", "35,00", "39,00"])
+    assert "35,00 |\n\n| Cins |" in text and text.count("Özet") == text.count("ONAY") == 1, text
+    assert report["counts"]["tables"] == report["counts"]["paragraphs"] == 2
+    assert report["ocr_low_confidence_cells"] == [
+        {"page": 1, "table": i, "row": 2, "column": 3} for i in (1, 2)]
+    assert [(c["table"], c["row"], c["status"]) for c in report["ocr_number_checks"]] == [
+        (1, 2, "match"), (1, 3, "match"), (2, 2, "different"), (2, 3, "match")]
+    out = run("verify", files[2], files[0], ok=False)
+    assert "s. 1 tablo 2 satır 2 sütun 3" in out and "GÖRSEL KONTROL GEREKLİ" in out, out
+
+
+def test_scanned_tables_filters(tmp):
+    """Tek tablodan bir satır atılırsa diğer tablo ve sayı kontrolleri korunur."""
+    files = draw_pdf(tmp, "suz", 1, lambda p, n: grey(p, p.rect))
+    text, report = scanned_conversion(files, "--ocr-check-numbers", "--drop", "İşlem", **two_scans(),
+                                      readings=["17,00 TL", "39,00"])
+    assert "İşlem" not in text and "12,00" not in text and "12,00" not in json.dumps(report)
+    assert "Gider 35,00" in text and "| Cins |" in text and "| Bedel |" in text, text
+    assert report["ocr_table_pages"] == report["table_fallback_pages"] == [1]
+    assert report["counts"]["tables"] == 1 and [c["status"] for c in report["ocr_number_checks"]] == ["match"] * 2
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_scanned_tables_budget(tmp):
+    """İkinci tablodaki düşük güvenli hücre de sayfanın ortak bütçesinde öncelikli."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import yerel_ocr
+    files = draw_pdf(tmp, "butce", 1, lambda p, n: grey(p, p.rect))
+    scan = two_scans()
+    scan["tsv"] = scan["tsv"].replace("\t72\t", "\t95\t").replace("\t95\t17,00", "\t60\t17,00")
+    with patch.object(yerel_ocr, "_MAX_CHECKS", 1):
+        _, report = scanned_conversion(files, "--ocr-check-numbers", **scan, readings=["17,00 TL"])
+    assert [c["status"] for c in report["ocr_number_checks"]] == ["skipped", "skipped", "match", "skipped"]
+
+
+def merged_scan():
+    pixels = scanned_grid()
+    for x in (140, 240):
+        pixels[51 * 400 + x:110 * 400 + x:400] = b"\xff" * 59
+    pixels[170 * 400 + 241:170 * 400 + 340] = b"\xff" * 99
+    words = "\n".join(line for line in scanned_words().splitlines() if not line.endswith("35,00"))
+    words = words.replace("\t150\t65", "\t135\t65").replace("Kod", "<Kod>&")
+    words = words.replace("\t250\t125", "\t250\t165").replace("\t300\t125", "\t300\t165")
+    return dict(pixels=pixels, tsv=words)
+
+
+def test_scanned_table_spans(tmp):
+    """Sözcük sanal sınırı geçebilir. Birleşik hücre bir defa yazılır ve bütün olarak yeniden okunur."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import yerel_ocr
+    files = draw_pdf(tmp, "birlesim", 1, lambda p, n: grey(p, p.rect))
+    with patch.object(yerel_ocr, "_cell_image", wraps=yerel_ocr._cell_image) as crop:
+        text, report = scanned_conversion(files, "--ocr-check-numbers", **merged_scan(), readings=["12,00 TL"])
+    assert crop.call_count == 1 and crop.call_args.args[3] == (240, 110, 340, 230)
+    assert '<th colspan="3">Ad &lt;Kod&gt;&amp; Tutar</th>' in text, text
+    assert '<td>A|B</td><td rowspan="2">12,00 TL</td></tr>\n<tr><td>Gider</td><td></td></tr>' in text
+    assert text.count("12,00") == 1 and "<Kod>" not in text
+    assert report["ocr_tables"][0]["merged_cells"] == [
+        {"row": 1, "column": 1, "rowspan": 1, "colspan": 3},
+        {"row": 2, "column": 3, "rowspan": 2, "colspan": 1}]
+    assert report["ocr_number_checks"] == [{"page": 1, "row": 2, "column": 3, "status": "match"}]
+    assert report["ocr_low_confidence_cells"] == [{"page": 1, "row": 2, "column": 3}]
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+    assert "OCR metni" in replaced(files, ('rowspan="2"', 'rowspan="1"'))[0]
+
+
+def test_scanned_table_merged_blank(tmp):
+    """Birleşik bir hücrenin uzak ucundaki okunmamış yazının üstünü örtme."""
+    files = draw_pdf(tmp, "bos", 1, lambda p, n: grey(p, p.rect))
+    scan = merged_scan()
+    scan["tsv"] = "\n".join(line for line in scan["tsv"].splitlines() if "\t165\t" not in line)
+    text, report = scanned_conversion(files, **scan)
+    assert '<td rowspan="2"></td>' in text and report["counts"]["tables"] == 1, text
+    scan["pixels"][195 * 400 + 290:195 * 400 + 310] = bytes(20)
+    text, report = scanned_conversion(files, "--ocr-check-numbers", **scan)
+    assert report["table_fallback_pages"] == [1] and report["ocr_number_checks"] == []
+    assert "Gider 35,00" in text and "<table>" not in text
+
+
+def test_scanned_tables_report_validation(tmp):
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    files = draw_pdf(tmp, "raporlar", 1, lambda p, n: grey(p, p.rect))
+    _, old = scanned_conversion(files)
+    del old["ocr_tables"]
+    assert pdf2md.valid_report(old)
+    _, report = scanned_conversion(files, **two_scans())
+    assert pdf2md.valid_report(report)
+    incomplete = dict(report, ocr_low_confidence_cells=[])
+    del incomplete["ocr_tables"]
+    assert not pdf2md.valid_report(incomplete)
+    first, second = report["ocr_tables"]
+    for bad in (None, [first], [second, first], [first, first], [first, dict(second, table=True)],
+                [first, dict(second, columns=10001)], [first, dict(second, rows=1)]):
+        assert not pdf2md.valid_report(dict(report, ocr_tables=bad))
+    cell = report["ocr_low_confidence_cells"][0]
+    for bad in (None, True, 0, 3):
+        assert not pdf2md.valid_report(dict(report, ocr_low_confidence_cells=[dict(cell, table=bad)]))
+    del cell["table"]
+    assert not pdf2md.valid_report(report)
+    _, report = scanned_conversion(files, **merged_scan())
+    table, = report["ocr_tables"]
+    a, b = table["merged_cells"]
+    for bad in (None, [a, a], [a, dict(b, row=1)], [dict(a, colspan=4)], [dict(a, rowspan=True)],
+                [dict(b, rowspan=1)], [dict(b, column=0)]):
+        assert not pdf2md.valid_report(dict(report, ocr_tables=[dict(table, merged_cells=bad)]))
+    report["ocr_low_confidence_cells"][0]["row"] = 3
+    assert not pdf2md.valid_report(report)
 
 
 def test_scanned_table_report(tmp):
@@ -1501,6 +1723,34 @@ def test_ocr_numbers_invalid_report(tmp):
         Path(files[2][:-3] + ".rapor.json").write_text(json.dumps(report), encoding="utf-8")
         message = run("verify", files[2], files[0], ok=False)
         assert "rapor bozuk" in message and "Traceback" not in message, message
+
+
+def test_local_ocr_real_multiple_tables(tmp):
+    """Gerçek Tesseract, birleştirilmiş başlık ile alttaki normal tabloyu aynı sayfada ayırır."""
+    with pymupdf.open() as src:
+        p = src.new_page(width=595, height=842)
+        for top in (120, 380):
+            for x in (72, 222, 372, 522):
+                merged = top == 120 and x in (222, 372)
+                p.draw_line((x, top + (48 if merged else 0)), (x, top + 144))
+            for y in range(top, top + 145, 48):
+                p.draw_line((72, y), (522, y))
+        put(p, 235, 150, "Hesap bilgileri", 16)
+        put(p, 72, 325, "Belge bilgileri", 16)
+        for y, row in [(198, ("Kalem", "Kod", "Tutar")), (246, ("Dosya", "123", "450")),
+                       (410, ("Kalem", "Kod", "Adet")), (458, ("Defter", "345", "120")),
+                       (506, ("Silgi", "", "240"))]:
+            for j, cell in enumerate(row):
+                if cell:
+                    put(p, 82 + 150 * j, y, cell, 16)
+        scan = p.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+    files = draw_pdf(tmp, "coklu", 1, lambda p, n: p.insert_image(p.rect, pixmap=scan))
+    result, text = converted(files, "--ocr", "--tables")
+    assert "2 Markdown tablosu" in result and '<th colspan="3">' in text, (result, text)
+    assert text.index("450") < text.index("</table>") < text.index("Belge") < text.index("| --- |") < text.index("240")
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert report["counts"]["paragraphs"] == 1 and report["ocr_table_pages"] == [1]
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
 
 
 def test_local_ocr_real_table(tmp):
