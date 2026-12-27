@@ -34,7 +34,14 @@ def clean(text, ignore=""):
                        for i, part in enumerate(SCRIPT_DIGITS.split(text)))
     else:
         text = unicodedata.normalize("NFKC", text)
-    text = text.translate(dropped_chars(ignore))
+    drop = dropped_chars(ignore)
+    # İki sayı arasındaki nokta çarpma işareti olabilir. Satır başındaki madde imini koruma.
+    if "∙" in text or "•" in text:
+        parts = re.split(r"(?<=\d)[ \t]*([∙•])[ \t]*(?=\d)", text)
+        text = "".join(part if i % 2 and part not in ignore else part.translate(drop)
+                       for i, part in enumerate(parts))
+    else:
+        text = text.translate(drop)
     if "...." in text or "____" in text:                # noktalı çizginin uzunluğu motordan motora değişir
         text = re.sub(r"([._])\1{3,}", r"\1\1\1", text)
     return text
@@ -44,7 +51,12 @@ def md_plain(md, raw, foreign, kinds=""):
     """Markdown'dan işaretleri soyar; geriye PDF'ten gelmiş olması gereken metin kalır."""
     if md.startswith("---\n") and "\n---\n" in md:
         md = md.split("\n---\n", 1)[1]
-    md = re.sub(r"<!--.*?-->" if foreign else r"<!-- s\. \d+ -->", "", md, flags=re.S)
+    if foreign:
+        md = re.sub(r"<!--.*?-->", "", md, flags=re.S)
+    elif raw:
+        md = re.sub(r"<!-- s\. \d+ -->", "", md)
+    else:                               # PDF'teki gerçek '<' kaçışlıdır, sayfa işareti ve dipnot etiketi değildir.
+        md = re.sub(r"(\\.)|<!-- s\. \d+ -->|</?sup>", r"\1", md)
     if raw and kinds:
         # Ham metinde kaçış yoktur: "# " ya da "- " ile başlayan gövde paragrafı başlıktan ve
         # liste maddesinden ayırt edilemez. Önekler rapordaki blok türlerine göre soyulur.
@@ -61,11 +73,26 @@ def md_plain(md, raw, foreign, kinds=""):
                     " ", md).replace("|", " ")
         md = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", md)
         md = re.sub(r"(?<![^\W_])_+|_+(?![^\W_])", "", md)
-    else:
-        md = re.sub(r"(\\.)|</?sup>", lambda m: m.group(1) or "", md)      # gövdedeki '<' hep "\<" yazılır
-    # Yabancı Markdown '*' karakterini kaçışsız bırakır: yalnız metne bitişik olan vurgu işaretidir.
-    md = re.sub(r"(?<!\\)(?<!\s)\*+|(?<!\\)\*+(?!\s)", "", md) if foreign \
-        else re.sub(r"(\\.)|\*+", lambda m: m.group(1) or "", md)
+        md = re.sub(r"(?<!\\)(?<!\s)\*+|(?<!\\)\*+(?!\s)", "", md)
+    elif "*" in md:
+        # render() vurguyu harf veya rakama bitişik yazar. Kalın yazı ikişer yıldız katar,
+        # italik ise tek sayıda yıldızla açılıp kapanır (**12***500* gibi). Eşsiz '*' metindir.
+        parts, start = re.split(r"(\\.|\*+)", md), None
+        for i in range(1, len(parts), 2):
+            if "\n" in parts[i - 1]:
+                start = None
+            mark = parts[i]
+            if mark.startswith("\\"):
+                continue
+            if len(mark) > 1:
+                parts[i] = ""
+            if len(mark) % 2:
+                if start is not None and parts[i - 1][-1:].isalnum():
+                    parts[start] = parts[i] = ""
+                    start = None
+                elif parts[i + 1][:1].isalnum():
+                    start = i
+        md = "".join(parts)
     return re.sub(r"\\([\\*<`.)\-+#>_\[])", r"\1", md)
 
 

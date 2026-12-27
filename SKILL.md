@@ -48,7 +48,7 @@ Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `BOZUK SAYFA`, 
 uv run <skill>/scripts/pdf2md.py convert girdi.pdf <pdf-klasörü>/<pdf-adı>-md [seçenekler]
 ```
 
-Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` ile `bolumler/` yazılır. Ana dosya, rapor ve içindekiler yenilenebilir. Elle yapılmış düzenlemeler varsa ayrı bir klasör seç. Betik yalnız aynı PDF'in geçerli raporunda kayıtlı, değişmemiş bölümleri yeniler veya siler. Çakışmada mevcut dosyaları koru ve boş bir klasör kullan. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
+Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindekiler.md` ile `bolumler/` yazılır. Aynı adlı farklı PDF'leri ayrı klasörlere dönüştür. Betik yeniden yazacağı ana dosyayı, içindekileri ve bölümleri kontrol eder. Çakışmada raporu ve düzenlenmiş dosyaları koru, boş bir klasör kullan. Geri yükleme hatası varsa mesajdaki yedek yollarını kullanıcıya bildir. 1. adımda `probe`a verdiğin seçenekleri aynen ver.
 
 | Seçenek | Ne zaman |
 |---|---|
@@ -72,11 +72,12 @@ Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar at
 
 - Rapor eski, bozuk veya PDF'in içerik özetiyle uyumsuzsa kaynak dosyayı kontrol et. Doğru PDF'i yeni bir klasöre dönüştür ve yeni raporla doğrula.
 - Üst veya alt simgeli rakam uyarısında ilgili ifadeyi PDF'ten denetle. `10²` ile `102` farklı değerlerdir.
+- Rakamlar arasındaki `∙`, `•` veya `*` işareti değişmişse işlemi PDF'ten denetle. `12∙500` ile `12500` farklıdır. Markdown'da çarpma yıldızını `\*` olarak koru.
 - "Bilerek atılan, karşılaştırma dışı" satırlarını oku: orada sayılan üst/altbilgi, `--drop` ve döndürülmüş metin kalemleri gerçekten atılması gereken satırlar mı? Atılan satırlar fark olarak görünmez; bu liste tek denetim noktasıdır. Rakamı değişen kalıbın yanında gerçek iki örnek ve sayfası yazar.
 - `EKSİK` PDF'te olup Markdown'da olmayan, `FAZLA` Markdown'da olup PDF'te olmayan metindir; ikisi yan yanaysa biri ötekinin yerine geçmiştir. ▶ işaretinden önceki metin farkın yeridir. Rakam farkını (tarih, tutar, madde no) her zaman PDF'in o sayfasından denetle.
 - `YERİ FARKLI`: aynı metin iki tarafta da var, sırası değişik. Tablo hücresi, formül ve satıra sonradan basılmış simgede olağandır. Birini Markdown'da okuyup doğrula. İki değer birbirinin yerine geçmişse bu listede değil, `EKSİK` ve `FAZLA` çiftleri olarak görünür.
 - `UYARI: yeri farklı metinde sayılar tutmuyor`: tablo ya da formül sayfasında bir sayının rakamları değişmiş veya bölünmüş olabilir (`10` ile `6`, aslında 10⁶). Uyarıdaki sayıları PDF'in o sayfasından tek tek denetle.
-- Zararsız fark: madde imi ve onay işareti (`✓`), pdftotext'in böldüğü ya da birleştirdiği noktalama.
+- Satır başındaki liste imlerini, onay işaretlerini (`✓`) ve noktalama farklarını bağlamına göre değerlendir.
 - `UYARI … içindekiler sanılıp atılan … satır gövdede geçmiyor`: atılan liste gerçekten içindekiler tablosuysa zararsız; ek listesi, tarife ya da dizinse `--keep-toc` ile yeniden dönüştür.
 - `UYARI … döndürülmüş satır aktarılmadı`: yan yazılmış metin (dönük tablo, kenar notu) Markdown'da yoktur; içeriği önemliyse o sayfaları teslimde say.
 - Form alanındaki `İ`, `ğ`, `ı` gibi harfler `FAZLA` görünüyorsa eksik olan `pdftotext`tir: alanın yazı tipinde bulunmayan harfi atlar. Belge kısaysa sonuç bu yüzden `BAŞARISIZ` olabilir; alanı PDF'ten denetle.

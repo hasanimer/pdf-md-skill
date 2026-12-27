@@ -1018,6 +1018,11 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def output_sha256(text):
+    """write_files ile aynı kodlama ve satır sonları, Windows dahil."""
+    return hashlib.sha256(text.replace("\n", os.linesep).encode("utf-8", "replace")).hexdigest()
+
+
 def pdf_stamp(path):
     """Uzun dönüştürmelerde aynı yolun okuma sırasında başka bir dosyaya dönüşmesini de yakala."""
     try:
@@ -1074,22 +1079,36 @@ def valid_report(report):
                for ends in colons.values())
 
 
-def previous_parts(outdir, base, current):
-    """Bölüm adları yalnız aynı kaynağın raporundan gelir. İçindekilere elle bağlantı eklenmiş olabilir."""
+def previous_report(outdir, base, current):
+    """Aynı adlı iki PDF'in ana metni, raporu ve bölümleri birbirine karışmasın."""
+    path = os.path.join(outdir, base + ".rapor.json")
     try:
-        with open(os.path.join(outdir, base + ".rapor.json"), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             report = json.load(f)
-    except (OSError, ValueError, RecursionError):
+    except FileNotFoundError:
         return {}
-    if not valid_report(report) or any(report.get(k) != current[k] for k in ("pdf", "md", "pdf_sha256")):
-        return {}
-    parts = report.get("section_sha256")
-    if not isinstance(parts, dict) or not parts or report.get("files") != sorted([base + ".md", "00-icindekiler.md", *parts]):
-        return {}
-    if any(not re.fullmatch(r"bolumler/[0-9]{2,}-[a-z0-9-]+\.md", name)
-           or not valid_digest(value) for name, value in parts.items()):
-        return {}
-    return parts
+    except (ValueError, RecursionError):
+        report = None
+    if not valid_report(report):
+        die(f"{path} geçerli bir dönüştürme raporu değil; başka bir klasör ver.")
+    if any(report.get(k) != current[k] for k in ("pdf", "md")):
+        die(f"{path} başka bir kaynağa veya çıktı klasörüne ait; başka bir klasör ver.")
+    parts = report.get("section_sha256", {})
+    if not isinstance(parts, dict) or any(not re.fullmatch(r"bolumler/[0-9]{2,}-[a-z0-9-]+\.md", name)
+                                          or not valid_digest(value) for name, value in parts.items()):
+        die(f"{path} içindeki bölüm kayıtları bozuk; başka bir klasör ver.")
+    expected = [base + ".md"] + (["00-icindekiler.md", *parts] if parts else [])
+    if report.get("files") != sorted(expected):
+        die(f"{path} içindeki dosya listesi tutarsız; başka bir klasör ver.")
+    if parts and report["pdf_sha256"] != current["pdf_sha256"]:
+        die(f"{path} içindeki bölümler PDF'in önceki sürümüne ait; başka bir klasör ver.")
+    return report
+
+
+def check_unchanged(path, key, previous, current):
+    """Eski raporda özet yoksa ancak aynı içerik yeniden üretilebiliyorsa dosyayı yenile."""
+    if os.path.lexists(path) and file_sha256(path) != previous.get(key, current.get(key)):
+        die(f"{path} değiştirilmiş veya önceki çıktıyla eşleşmiyor; başka bir klasör ver.")
 
 
 def check_output_paths(outdir, base, pdf):
@@ -1100,6 +1119,8 @@ def check_output_paths(outdir, base, pdf):
     for suffix in (".md", ".rapor.json"):
         path = os.path.join(outdir, base + suffix)
         target = os.path.realpath(path)
+        if os.path.lexists(path) and not os.path.isfile(path):
+            die(f"çıktı yazılamadı: {path} normal bir dosya değil; başka bir klasör ver.")
         if os.path.exists(target) and os.path.samefile(target, pdf):
             die(f"{path} kaynak PDF'in üzerine yazardı; başka bir klasör ver.")
         target = target.casefold()
@@ -1111,10 +1132,17 @@ def check_output_paths(outdir, base, pdf):
 def clear_previous(outdir, base, report):
     """Tüm hedefleri taşımadan önce denetle. Yalnız değişmemiş eski bölümleri silmeye izin ver."""
     check_output_paths(outdir, base, report["pdf"])
+    previous = previous_report(outdir, base, report)
+    check_unchanged(os.path.join(outdir, base + ".md"), "md_sha256", previous, report)
+    parts = previous.get("section_sha256", {})
     source, index = os.path.basename(report["pdf"]), "00-icindekiler.md"
     names = set(report["files"])
     fresh = set(map(str.casefold, names))
     index_path = os.path.join(outdir, index)
+    if os.path.lexists(index_path) and not os.path.isfile(index_path):
+        if index in fresh:
+            die(f"çıktı yazılamadı: {index_path} normal bir dosya değil; başka bir klasör ver.")
+        return []
     try:
         with open(index_path, encoding="utf-8") as f:
             text = f.read()
@@ -1130,10 +1158,11 @@ def clear_previous(outdir, base, report):
             die(f"{index_path} " + (f"`{owner}` için yazılmış" if owner else "bu betiğin çıktısı değil")
                 + "; başka bir klasör ver.")
         return []
-    parts = previous_parts(outdir, base, report)
-    if index in fresh and base.casefold() != "00-icindekiler" and os.path.lexists(index_path) \
-            and (not parts or os.path.islink(index_path)):
+    # Bölmeden yeniden çalıştırmak da aynı adlı eski dizinle farklı bir ana metni yan yana bırakmamalı.
+    if owner == source and base.casefold() != "00-icindekiler" and (not parts or os.path.islink(index_path)):
         die(f"{index_path} için geçerli bölüm raporu yok veya dosya bağlantı; başka bir klasör ver.")
+    if parts and not os.path.islink(index_path):
+        check_unchanged(index_path, "index_sha256", previous, report)
     folder = os.path.join(outdir, "bolumler")
     if os.path.islink(folder) or os.path.realpath(folder) != os.path.join(os.path.realpath(outdir), "bolumler"):
         if any(name.startswith("bolumler/") for name in names):
@@ -1153,34 +1182,74 @@ def clear_previous(outdir, base, report):
 
 
 def write_files(outdir, files, ready):
-    """Dosyaları önce geçici bir klasöre yazar, sonra yerlerine taşır; ready()'nin verdiği eskiler en son silinir. Yarım
-    kalan yazma (dolu disk gibi) önceki çıktıyı bozmaz; taşıma yarıda kalırsa (kilitli dosya) hiçbir eski dosya silinmez."""
-    def move(new, target):
-        if os.path.isfile(target):
-            shutil.copymode(target, new)
-        os.replace(new, target)
+    """Tüm dosyaları ve yedekleri hazırla. Taşıma yarıda kalırsa önceki çıktıları geri yükle."""
+    work, changes, done, created = [], [], [], []
+
+    def staging(folder):
+        work.append(tempfile.mkdtemp(prefix=".yeni-", dir=folder))
+        return work[-1]
 
     os.makedirs(outdir, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".yeni-", dir=outdir) as tmp:
+    try:
+        tmp = staging(outdir)
         for name, text in files.items():
             os.makedirs(os.path.dirname(os.path.join(tmp, name)), exist_ok=True)
             with open(os.path.join(tmp, name), "w", encoding="utf-8", errors="replace") as f:
                 f.write(text)
         stale = ready() or ()
-        for name in files:
-            new, target = os.path.join(tmp, name), os.path.join(outdir, name)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            if os.path.islink(target):          # bağlantı korunur, gösterdiği dosya yenilenir
+        for i, name in enumerate(files):
+            new, target, stage = os.path.join(tmp, name), os.path.join(outdir, name), tmp
+            if os.path.islink(target):          # başka diskte olabilir, kopyayı hedefin yanına hazırla
                 target = os.path.realpath(target)
-                if os.path.exists(target) and not os.path.isfile(target):       # /dev/null gibi: yerine dosya konmaz
-                    shutil.copyfile(new, target)
-                    continue
-                with tempfile.TemporaryDirectory(prefix=".yeni-", dir=os.path.dirname(target)) as side:
-                    move(shutil.copyfile(new, os.path.join(side, "yeni")), target)      # başka diskte olabilir: önce yanına
-                continue
-            move(new, target)
-        for path in stale:
-            os.remove(path)
+                stage = staging(os.path.dirname(target))
+                new = shutil.copyfile(new, os.path.join(stage, "yeni"))
+            old = None
+            if os.path.lexists(target):
+                if not os.path.isfile(target):
+                    raise OSError(f"{target} normal bir dosya değil")
+                old = os.path.join(stage, f"eski-{i}")
+                try:
+                    os.link(target, old)        # eski içerik, os.replace sonrasında da ulaşılabilir
+                except OSError:
+                    shutil.copy2(target, old)
+                shutil.copymode(target, new)
+            changes.append((target, new, old))
+        for i, path in enumerate(stale):
+            changes.append((path, None, os.path.join(tmp, f"kalan-{i}")))
+
+        for target, new, old in changes:
+            if new is None:                     # artık gerekmeyen bölümü işlem bitene kadar tut
+                os.replace(target, old)
+            else:
+                folder = os.path.dirname(target)
+                if not os.path.isdir(folder):
+                    os.mkdir(folder)
+                    created.append(folder)
+                os.replace(new, target)
+            done.append((target, old))
+    except BaseException as exc:
+        errors = []
+        for target, old in reversed(done):
+            try:
+                if old is None:
+                    os.remove(target)
+                else:
+                    os.replace(old, target)
+            except OSError as error:
+                action = f"yedek: {old}" if old is not None else "yeni dosya kaldırılamadı"
+                errors.append(f"{target} ({action}): {error}")
+        for folder in reversed(created):
+            try:
+                os.rmdir(folder)                # yalnız bu işlemde açılmış ve boş kalmışsa
+            except OSError:
+                pass
+        if errors:
+            work.clear()                        # geri yüklenemeyen yedekleri silme
+            raise OSError("geri alma tamamlanamadı: " + " | ".join(errors)) from exc
+        raise
+    finally:
+        for folder in work:
+            shutil.rmtree(folder)
 
 
 # ---------------------------------------------------------------- ortak hazırlık
@@ -1428,7 +1497,7 @@ def cmd_convert(args):
             colons[m.group(1)].append(b["colon"])
     drops = st["dropped"]
     report = {"pdf": os.path.abspath(args.pdf), "pdf_sha256": pdf_sha256(args.pdf),
-              "md": os.path.abspath(md_path), "files": sorted(files),
+              "md": os.path.abspath(md_path), "md_sha256": output_sha256(files[base + ".md"]), "files": sorted(files),
               "pages": st["npages"], "first_page": st["first"],
               "last_page": st["last"], "body_style": fmt_key(st["body"]),
               "heading_map": {fmt_key(k): v for k, v in st["hmap"].items()}, "para_mode": mode,
@@ -1442,9 +1511,8 @@ def cmd_convert(args):
               "block_kinds": "".join("h" if b["level"] else "l" if b["li"] else "p" for b in blocks),
               "dropped": drops, "doubled": st["doubled"]}
     if nfiles:
-        report["section_sha256"] = {
-            name: hashlib.sha256(text.replace("\n", os.linesep).encode("utf-8", "replace")).hexdigest()
-            for name, text in files.items() if name.startswith("bolumler/")}
+        report["index_sha256"] = output_sha256(files["00-icindekiler.md"])
+        report["section_sha256"] = {name: output_sha256(text) for name, text in files.items() if name.startswith("bolumler/")}
     files[base + ".rapor.json"] = json.dumps(report, ensure_ascii=False)
 
     def ready():
@@ -1732,6 +1800,8 @@ def cmd_verify(args):
         warns.append("pdftotext yok: metin, onu çıkaran motorun kendisiyle karşılaştırıldı; motorun atladığı harf görünmez")
     if any(SCRIPT_DIGITS.search(text) for text in miss + extra):
         warns.append("üst veya alt simgeli rakam farkı var, sayıların anlamını PDF'ten denetle")
+    if any(re.search(r"[∙•*]", text) for text in miss + extra):
+        warns.append("∙, • veya * işareti farklı, varsa çarpma işlemini ve dipnotları PDF'ten denetle")
     if truncated or report.get("truncated"):
         warns.append("PDF'in sonu eksik (yarım inmiş olabilir)")
     if foreign and (pictures := pages_without_text(args.pdf, orders[0])):

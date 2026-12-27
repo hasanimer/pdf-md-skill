@@ -648,6 +648,17 @@ def test_compare_script_digits():
     assert karsilastir.clean("10²", "²") == "10"
 
 
+def test_compare_products_and_bullets():
+    for mark in ("∙", "•"):
+        for sep in ("", " ", "\t", "\xa0"):
+            expr = f"12{sep}{mark}{sep}500"
+            assert compared([expr], "12500")["loss"] == 1
+            assert not compared([expr], f"12{mark}500")["loss"]
+            assert karsilastir.clean(expr, mark) == "12500"
+        assert karsilastir.clean(f"12\n{mark} 500") == "12500"
+        assert karsilastir.clean(f"{mark} 2{mark}3{mark}4") == f"2{mark}3{mark}4"
+
+
 def test_compare_finds_exact_place():
     assert not compared(LINES, "\n".join(LINES))["diffs"]
     r = compared(LINES, "\n".join(LINES).replace("150. satırda anlatılan", "150. satırda anlatlan"))
@@ -1092,6 +1103,22 @@ def test_markdown_is_stripped_without_losing_text():
     md = "---\ntitle: \"x\"\n---\n\n# Baş*lık*\n\n5 \\* 3 = 15 ve madde 5<sup>2</sup> \\[not]\n\n## - KARAR -\n\n- madde\n"
     got = karsilastir.clean(karsilastir.md_plain(md, False, False))
     assert got == "Başlık5*3=15vemadde52[not]-KARAR-madde", got      # başlığın kendi tiresi liste imi değildir
+
+
+def test_markdown_product_and_emphasis():
+    for text in ("12*500", "12 * 500", "12 *500", "12* 500", r"12\*500", r"**12** * *500*", r"*12\*500*"):
+        plain = karsilastir.md_plain(text, False, False)
+        assert karsilastir.clean(plain) == "12*500", text
+        assert compared(["12500"], plain)["loss"] == 1
+    for text in ("12*500*", "*12*500", "12**500**", "***12***500", "12 *500*", "*12* 500", "**12***500*"):
+        assert karsilastir.clean(karsilastir.md_plain(text, False, False)) == "12500", text
+    assert karsilastir.md_plain("12*500\n3*4", False, False) == "12*500\n3*4"
+
+
+def test_markdown_escaped_page_markers():
+    text = r"<!-- s. 1 -->A\<!-- s. 2 -->B\\<!-- s. 3 -->C\\\<!-- s. 4 -->D"
+    assert karsilastir.md_plain(text, False, False) == r"A<!-- s. 2 -->B\C\<!-- s. 4 -->D"
+    assert karsilastir.md_plain(r"\<sup>1\</sup><sup>2</sup>", False, False) == "<sup>1</sup>2"
 
 
 if __name__ == "__main__":

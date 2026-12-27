@@ -151,7 +151,9 @@ git clone https://github.com/hasanimer/pdf-md-skill "$HOME/.claude/skills/pdf-md
 
 `convert`, verdiğiniz klasöre `belge.md` ve `belge.rapor.json` dosyalarını yazar. Raporu Markdown'ın yanında tutun. `verify`, sayfa aralığını ve atılan satırları kullanmadan önce PDF'in içerik özetini (SHA-256) rapordakiyle karşılaştırır. Dosyanın adı değişebilir. PDF'in içeriği değişmişse, rapor bozuksa veya eski sürümde üretilmiş ve özet içermiyorsa yeni bir klasöre tekrar dönüştürün.
 
-Aynı klasörde yeniden çalıştırdığınızda ana Markdown, rapor ve üretilen içindekiler dosyası yenilenebilir. Elle yaptığınız düzenlemeleri ayrı kaydedin. Araç `bolumler/` altında yalnızca aynı PDF'in geçerli raporunda kayıtlı, değişmemiş bölümleri yeniler veya siler. Hedefte başka bir dosya veya düzenlenmiş bir bölüm varsa hiçbir çıktıyı değiştirmeden durur. Bu durumda boş bir klasör seçin.
+**Yeniden dönüştürürken** aynı adlı farklı PDF'ler için ayrı klasörler kullanın. `convert` ana Markdown, içindekiler ve bölüm dosyalarını değiştirmeden önce içeriklerini önceki raporla karşılaştırır. Elle düzenlenmiş dosyanın üzerine yazmaz. Başka bir PDF'in raporunu, bozuk bir raporu veya hangi belgeye ait olduğu belirsiz bölümleri değiştirmez. Çakışma bildirirse boş bir klasör seçin.
+
+Önceki raporda ana dosyanın veya içindekilerin özeti yoksa araç bu dosyaları yalnızca aynı içeriği yeniden üretebildiğinde yeniler. Dosyaların taşınması sırasında hata olursa eski çıktıları geri yüklemeyi dener. Geri yükleme de engellenirse hata mesajındaki yedek yollarını kontrol edin.
 
 Sık gereken seçenekler:
 
@@ -205,6 +207,7 @@ flowchart TD
 
 - Başlıkların, paragrafların ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez; görsellerin içindeki yazıyı görmez.
 - OCR katmanlı taramalarda OCR hatasını göremez.
+- `verify` iki rakam arasındaki `∙` ve `•` işaretlerini korur. Örneğin `12∙500` ile `12500` farklıdır. Markdown'ı elle düzenlerken çarpma yıldızını `\*` yazın. Aynı satırdaki iki yıldız italik biçimlendirme olarak okunabilir.
 - Kısa formlarda doğru çıktıya `BAŞARISIZ` diyebilir: `pdftotext`, alanın yazı tipinde bulunmayan `İ`, `ğ`, `ı` harflerini atlar.
 
 ## Geliştirme
@@ -287,7 +290,9 @@ In the report ([sample](#fark-raporu)), `EKSİK` marks text missing from the Mar
 
 Keep `document.rapor.json` next to the Markdown. Without it, headers dropped on purpose count as missing text. Verification checks the PDF's SHA-256 digest before using the report. If the PDF has changed or the report is invalid or lacks a digest, convert again in a new folder.
 
-Save edits to the main Markdown or index under another name before converting again. Only unchanged section files listed in a matching report can be replaced or removed. If another file occupies a section's destination, conversion stops before replacing any output.
+Use separate output folders for different PDFs with the same filename. Before replacing the main Markdown, index or sections, `convert` checks for edits against the previous report. If an older report lacks a digest for the main file or index, the converter must be able to reproduce that file exactly. Use an empty folder if a conflict is reported.
+
+If a file move fails, the converter tries to restore the previous output. If restoration also fails, check the backup paths in the error message.
 
 ### Engine only: `pdfmotor`
 
@@ -305,6 +310,7 @@ The repository is also a Claude Code skill. Clone it into `~/.claude/skills/pdf-
 
 - No OCR. A scan without a text layer yields no text; for a scan with an OCR layer, only the transfer is checked, not whether the OCR read the letters correctly.
 - Verification does not check heading levels, paragraph boundaries, spacing between words, or whether the lines dropped on purpose were chosen correctly. It cannot see text inside images. Check those by eye.
+- Verification distinguishes `12∙500` and `12•500` from `12500`. When editing Markdown, write a literal multiplication asterisk as `\*`. Two unescaped asterisks on a line can mark italic text.
 - Headings are inferred and can be wrong. If they are set in the same style as the body text, none may be found.
 - Multi-column and table-heavy documents are out of scope. `probe` reports columns and ruled tables, but can miss tables without ruling lines. Tables become plain text; images and rotated text are left out.
 - Letters of Arabic and Hebrew quotations can come out reversed or in the wrong order. Check them against the PDF.
