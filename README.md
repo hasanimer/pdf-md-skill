@@ -10,7 +10,7 @@
 
 Mevzuat, karar derlemesi, tez ve rapor gibi uzun Türkçe metinler için geliştirildi. Bilgisayarınızda, komut satırından çalışır; araç belgeyi hiçbir yere göndermez ([Claude Code ile kullanım](#claude-code-ile-isteğe-bağlı) bunun dışındadır).
 
-En iyi sonuç tek sütunlu, metin katmanlı belgelerde alınır. **`--ocr`** taranmış sayfalardaki yazıyı yerel Tesseract ile okur. **`--tables`** basit çizgili tabloları Markdown tablosuna dönüştürür. İkisi de isteğe bağlıdır. Tarama hatalarını, başlıkları ve hücrelerin yerini PDF'ten denetleyin.
+En iyi sonuç tek sütunlu, metin katmanlı belgelerde alınır. **`--ocr`** taranmış sayfalardaki yazıyı yerel Tesseract ile okur. **`--tables`** çizgili tablolarda boş ve birleşik hücreleri korur. İkisi de isteğe bağlıdır. Tarama hatalarını, başlıkları ve hücrelerin yerini PDF'ten denetleyin.
 
 [Hızlı başlangıç](#hızlı-başlangıç) · [Fark raporu](#fark-raporu) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Sınırlar](#bilinen-sınırlar) · [English](#english)
 
@@ -96,9 +96,9 @@ Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1
 | Bilgisayarda hazırlanmış (taranmamış), tek sütunlu PDF | Uygundur |
 | Taranmış veya kısmen taranmış PDF | `convert --ocr` ile deneyin. Özellikle tarihleri ve tutarları sayfa görüntüsünden kontrol edin |
 | OCR'dan geçmiş tarama (sayfa resimdir ama metni seçilebilir) | `probe` `UYGUN DEĞİL` der. Yine de dönüştürebilirsiniz, ama doğrulama OCR'ın harfleri doğru okuyup okumadığını göremez; birkaç sayfayı görüntüyle karşılaştırın |
-| Metin katmanlı, çizgili tablolar | `convert --tables` ile deneyin. İlk satır sütun başlıkları olur |
+| Metin katmanlı, çizgili tablolar | `convert --tables` ile normal ve birleşik hücreleri aktarın. OCR gerekmez |
 | Taranmış, çizgili tablolar | `convert --ocr --tables` ile aynı sayfadaki birden çok tabloyu ve dikdörtgen birleşik hücreleri aktarın |
-| Metin katmanında birleşik hücreler, çizgisiz tablolar veya çok sütunlu PDF | Metin sırasını ve hücreleri elle kontrol edin. [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) da denenebilir |
+| Çizgisiz tablolar veya çok sütunlu PDF | Metin sırasını ve hücreleri elle kontrol edin. [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) da denenebilir |
 | Parolayla açılan PDF | Açılmaz; parolasız kopya gerekir |
 
 `probe` belgeyi inceler ve şunları yazar: başlık sandığı yazı stilleri (`16b` = 16 punto kalın) ile önerdiği düzeyler, atacağı üst ve altbilgiler, uyarılar ve `UYGUN` ya da `UYGUN DEĞİL` sonucu. Başlıkları doğrulayan bir adım olmadığından bu listeye dönüştürmeden önce bakın. Sonuç `UYGUN DEĞİL` ise uyarının başındaki büyük harfli sözcüğü [SKILL.md](SKILL.md) dosyasının 2. adımındaki tabloda bulun; ne yapılacağı orada yazar.
@@ -170,7 +170,7 @@ Sık gereken seçenekler:
 |---|---|
 | `--ocr` | Tarama olarak algılanan sayfaları Türkçe okur |
 | `--ocr-lang tur+eng` | `--ocr` ile Türkçe ve İngilizceyi birlikte kullanır. İki dil paketi de kurulu olmalı |
-| `--tables` | Çizgili tablolarda satır ve sütunları korur. Taramalarda çoklu tablolar ve birleşik hücreler için `--ocr` da ekleyin |
+| `--tables` | Çizgili tabloları ve dikdörtgen birleşik hücreleri aktarır. Taranmış sayfalar için `--ocr` da ekleyin |
 | `--ocr-check-numbers` | `--ocr --tables` ile taranmış tablolarda rakam içeren hücreleri ayrı ayrı yeniden okur ve farkları raporlar |
 | `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
 | `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
@@ -197,13 +197,24 @@ uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 
 `verify` rapordaki sayfa ve içerik özetiyle OCR bloklarının değişip değişmediğini kontrol eder. Harflerin doğru tanındığını bu şekilde doğrulayamaz. Karma belgede yalnız PDF'in kendi metin katmanını karşılaştırır ve OCR kullanılan çıktıya `TAM EŞLEŞME` vermez. Karşılaştırılabilir metin kalmadıysa `GÖRSEL KONTROL GEREKLİ` yazar ve 1 koduyla çıkar. Rapordaki `ocr_pages` mevcut görünmez katmanı, `ocr_blocks` yeni okunan sayfaları belirtir.
 
-**Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan çizgili tabloları işler. İlk satırı başlık yapar, boş hücreleri korur ve bir hücrenin içindeki satırları boşlukla birleştirir. Normal Markdown tablolarında hücre içindeki `|` işaretini `\|` olarak yazar. Metin katmanlı tablolarda bütün hücrelerin ayrı ayrı çizilmiş olması gerekir.
+**Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan çizgili tabloları işler. İlk satırı başlık yapar, boş hücreleri korur ve bir hücrenin içindeki satırları boşlukla birleştirir. Normal Markdown tablolarında hücre içindeki `|` işaretini `\|` olarak yazar. Birleşik hücre içeren tablo için HTML kullanır.
+
+**Seçilebilir metinli tablolar.** Çizgiler PDF'te yatay ve dikey çizim nesneleriyse aşağıdaki komutlar yeterlidir. Aynı sayfada alt alta duran tablolar ayrı ayrı işlenir.
+
+```bash
+uv run scripts/pdf2md.py convert belge.pdf belge-md --tables
+uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
+```
+
+Aynı kenarın bitişik parçaları tek çizgi sayılır. Kesik veya yarım kalan çizgiler, açık çerçeveler, iç içe tablolar ve hücre sınırını aşan yazılar belirsizlik yaratır. Bu durumda ilgili tablo düz metne dönebilir. Aynı hizada yan yana bulunan metinli tablolar da bağımsız aktarılamayabilir. Her tablo için birleşimlerden önce en fazla 10.000 hücre işlenir.
 
 **Taranmış tablolar.** `--ocr --tables` bir sayfadaki ayrı tabloları yukarıdan aşağıya, aynı hizadakileri soldan sağa aktarır. Her tabloyu ayrı bir blok olarak yazar. Aradaki açıklamaları ve başlıkları korur. Yatay ve dikey çizgilerin koyu ve kesintisiz olması gerekir.
 
-**Birleşik hücreler.** Taramada bir hücre birden çok satırı veya sütunu kaplıyorsa dönüştürücü o tabloyu Markdown dosyasına HTML olarak yazar. `rowspan` satır sayısını, `colspan` sütun sayısını belirtir. Örneğin üç sütuna yayılan başlık `<th colspan="3">Ofis malzemeleri</th>` olarak bir kez yazılır. Birleşimleri görmek için HTML gösterebilen bir Markdown okuyucu kullanın. Diğer tablolar normal Markdown biçiminde kalır.
+**Birleşik hücreler.** Hem seçilebilir metinde hem taramalarda, bir hücre birden çok satırı veya sütunu kaplıyorsa dönüştürücü o tabloyu Markdown dosyasına HTML olarak yazar. `rowspan` satır sayısını, `colspan` sütun sayısını belirtir. Örneğin üç sütuna yayılan başlık `<th colspan="3">Ofis malzemeleri</th>` olarak bir kez yazılır. Birleşimleri görmek için HTML gösterebilen bir Markdown okuyucu kullanın. Diğer tablolar normal Markdown biçiminde kalır.
 
-**Sınırlar.** Birleşimler dikdörtgen olmalı. Bir sözcük çizgiyi keserse, boş görünen hücrede belirgin iz varsa veya sınırlar belirsizse betik sayfayı düz OCR metnine çevirir ve uyarır. `--drop` gibi bir filtre tablodan satır çıkarırsa yalnız o tablo düz metne döner. Eğik, silik, çizgisiz veya çok küçük tablolar algılanmayabilir. Tamamen silinmiş bir çizgi birleşim gibi görünebilir. Her sayfada en fazla 64 tablo ve birleşimlerden önce toplam 10.000 hücre işlenir.
+**Sınırlar.** Birleşimler dikdörtgen olmalı. Tamamen silinmiş bir çizgi birleşim gibi görünebilir. Dikey birleşimin metni sol üst hücreye taşındığı için `verify` bazen `SIRA FARKI` bildirir. Orijinal sayfadaki sırayı denetleyin. `--drop` gibi bir filtre tablodan satır çıkarırsa yalnız o tablo düz metne döner. Eğik, silik, çizgisiz veya çok küçük tablolar algılanmayabilir.
+
+Taramalarda bir sözcük çizgiyi keserse, boş görünen hücrede belirgin iz varsa veya sınırlar belirsizse betik sayfayı düz OCR metnine çevirir ve uyarır. Her tarama sayfasında en fazla 64 tablo ve birleşimlerden önce toplam 10.000 hücre işlenir.
 
 **Sayıları ikinci kez okutmak için** dönüştürme komutuna `--ocr-check-numbers` ekleyin.
 
@@ -220,7 +231,7 @@ Ek işlem bütün tablolardaki düşük güvenli hücrelere öncelik verir. Birl
 | Rapordaki alan | Anlamı |
 |---|---|
 | `counts.tables` | Dönüştürülen toplam tablo sayısı |
-| `tables` | PDF'in metin katmanından gelen tabloların sayfaları ve içerik özetleri |
+| `tables` | PDF'in metin katmanından gelen tabloların sayfaları ve içerik özetleri. Birleşik hücreli tablolarda ayrıca `rows`, `columns` ve `merged_cells` bulunur. Konumlar 1'den başlar |
 | `ocr_table_pages` | Taranmış görüntüden tablo çıkarılan sayfalar |
 | `ocr_tables` | Her tablonun sayfası, sayfadaki sıra numarası (`table`), boyutları (`rows`, `columns`) ve birleşik hücreleri (`merged_cells`). Birleşimde sol üst hücrenin konumu, `rowspan` ve `colspan` verilir |
 | `ocr_low_confidence_cells` | En az bir sözcük için Tesseract güven puanı 80'in altında olan hücreler. Sayfa, satır ve sütun 1'den başlar. Başlık ilk satırdır. Yüksek puan da doğruluk garantisi vermez |
@@ -270,6 +281,7 @@ flowchart TD
 
 **Doğrulamada**
 
+- Özgün Markdown dosyasında yalnız tablo sayfalarının okuma sırası farklıysa ve sayılar uyuşuyorsa `verify` sayfa düzenini de `pdftotext -layout` ile denetler. Bu sıra ancak PDF’teki karakterler her sayfada korunmuşsa ve metin Markdown ile eksiksiz, aynı sırada eşleşmişse kabul edilir. Değiştirilen tablolar için bu yol kullanılmaz.
 - Başlıkların, paragrafların ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez; görsellerin içindeki yazıyı görmez.
 - OCR katmanlı taramalarda OCR hatasını göremez.
 - `verify` iki rakam arasındaki `∙` ve `•` işaretlerini korur. Örneğin `12∙500` ile `12500` farklıdır. Markdown'ı elle düzenlerken çarpma yıldızını `\*` yazın. Aynı satırdaki iki yıldız italik biçimlendirme olarak okunabilir.
@@ -313,7 +325,7 @@ Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-
 
 It was developed for long Turkish texts such as legislation, court decisions, theses and reports. Messages and the detailed documentation are in Turkish. The tool runs on your own machine and sends documents nowhere ([use with Claude Code](#claude-code-optional) is the exception).
 
-Single-column documents work best. Use `convert --ocr` for scanned pages and `--tables` for simple ruled tables. Check the recognised text, cell positions and heading levels against the page images.
+Single-column documents work best. Use `convert --ocr` for scanned pages and `--tables` for ruled tables, including rectangular merged cells. Check the recognised text, cell positions and heading levels against the page images.
 
 ### Quick start
 
@@ -346,9 +358,11 @@ uv run scripts/pdf2md.py verify output/document.md document.pdf
 
 `probe` assesses suitability for the default conversion. For scans, install Tesseract and the relevant language data. Run `tesseract --list-langs` to check availability. The default is Turkish (`tur`). For English, add `--ocr --ocr-lang eng` to the conversion command. Only pages detected as scans are sent to local Tesseract.
 
-Use `--tables` for simple vector grids. Use `--ocr --tables` for scans with dark, continuous horizontal and vertical rules. Separate tables appear from top to bottom and, when aligned, from left to right. The first row becomes the header. Empty cells retain their positions. Scanned tables with rectangular merged cells use HTML `rowspan` and `colspan` inside the Markdown file. Other tables use standard pipe syntax. Ambiguous boundaries can cause the page to fall back to plain OCR text. Neither option can be combined with `--raw-text`.
+Use `--tables` for ruled tables with selectable text, including merged cells. No OCR is needed. Vertically stacked tables are processed separately. Side-by-side text on the same lines can trigger plain-text fallback. Use `--ocr --tables` for scans with dark, continuous horizontal and vertical rules. Separate tables appear from top to bottom and, when aligned, from left to right. The first row becomes the header. Empty cells retain their positions. Both vector and scanned tables with rectangular merged cells use HTML `rowspan` and `colspan` inside the Markdown file. Other tables use standard pipe syntax. Ambiguous boundaries can cause the page to fall back to plain OCR text. Neither option can be combined with `--raw-text`.
 
-Review `ocr_tables` for dimensions and merged cells. Check `ocr_low_confidence_cells` for words with a confidence score below 80. On pages with multiple scanned tables, cell warnings and number checks include a `table` index in output order. All positions start at 1, including the header row. Merged cells use their top-left position. Check amounts and boundaries against the image even when confidence is high.
+When only reading order differs on table pages, `verify` can recheck the original, unedited output against `pdftotext -layout`. This requires consistent numbers, the same characters on each source page and an exact text match in layout order.
+
+Review `tables` for the text layer and `ocr_tables` for scans. Both include the dimensions and `merged_cells` for tables with merged cells. Check `ocr_low_confidence_cells` for words with a confidence score below 80. On pages with multiple scanned tables, cell warnings and number checks include a `table` index in output order. All positions start at 1, including the header row. Merged cells use their top-left position. Check amounts and boundaries against the image even when confidence is high.
 
 Add `--ocr-check-numbers` to `--ocr --tables` to reread scanned cells containing digits. Markdown keeps the first reading. Review `ocr_number_checks` for differences (`different`, with both readings), failed attempts (`unreadable`) and cells beyond the time or count limit (`skipped`). Low-confidence cells take priority. Each page gets up to 64 attempts and 10 seconds, with a 3-second limit per cell. Both readings can make the same mistake even when the status is `match`.
 
@@ -388,7 +402,7 @@ The repository is also a Claude Code skill. Clone it into `~/.claude/skills/pdf-
 - Verification does not check heading levels, paragraph boundaries, spacing between words, or whether the lines dropped on purpose were chosen correctly. It cannot see text inside images. Check those by eye.
 - Verification distinguishes `12∙500` and `12•500` from `12500`. When editing Markdown, write a literal multiplication asterisk as `\*`. Two unescaped asterisks on a line can mark italic text.
 - Headings are inferred and can be wrong. If they are set in the same style as the body text, none may be found.
-- Merged cells, unruled grids and complex layouts can fall back to plain text. Check table placement and column order manually. Images and rotated text are left out.
+- Dashed or incomplete borders, unruled grids and complex layouts can cause plain-text fallback. A fully missing border can look like a merge. Vertical merges can change the order of the extracted text. Check table placement and column order manually. Images and rotated text are left out.
 - Letters of Arabic and Hebrew quotations can come out reversed or in the wrong order. Check them against the PDF.
 - In short fill-in forms, correct output can be marked `BAŞARISIZ`, because `pdftotext` skips letters such as `İ`, `ğ` and `ı` that the field's font lacks.
 

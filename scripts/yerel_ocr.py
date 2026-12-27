@@ -7,6 +7,7 @@ from functools import partial
 
 import pypdfium2 as pdfium
 
+from pdfmotor import _grid_cells
 from tarama_izgara import Grid, grid_candidates
 
 
@@ -185,15 +186,8 @@ def _words(tsv, width, height):
 def _fill_table(grid, lines, start, pixels, width, dpi, check_numbers):
     """Birleşik hücreyi kapsadığı tüm konumlardan sol üst köşesine eşle."""
     xs, ys = grid.xs, grid.ys
-    cells = [[""] * (len(xs) - 1) for _ in range(len(ys) - 1)]
+    cells, owners = _grid_cells(len(ys) - 1, len(xs) - 1, grid.spans)
     table = ScannedTable(start, start + len(lines), grid, cells, set(), {})
-    owners = {}
-    for (r, c), (h, w) in grid.spans.items():
-        for i in range(r, r + h):
-            for j in range(c, c + w):
-                if (i, j) != (r, c):
-                    owners[i, j] = r, c
-                    cells[i][j] = None
     for words in lines:
         for x, y, right, bottom, word, confidence in words:
             pos = bisect.bisect_right(ys, y) - 1, bisect.bisect_right(xs, x) - 1

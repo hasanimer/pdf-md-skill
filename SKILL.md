@@ -11,7 +11,7 @@ Tek betik, üç alt komut (`probe`, `convert`, `verify`). `<skill>` bu SKILL.md'
 uv run <skill>/scripts/pdf2md.py probe girdi.pdf
 ```
 
-Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi ve sayfa numaralarını atar. `probe` varsayılan dönüşüme uygunluğu bildirir. Taramalarda `--ocr`, basit çizgili tablolarda `--tables` kullanılabilir. Seçenekler için `probe --help`, `convert --help` ve `verify --help` komutlarına bak.
+Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi ve sayfa numaralarını atar. `probe` varsayılan dönüşüme uygunluğu bildirir. Taramalarda `--ocr`, çizgili tablolarda `--tables` kullanılabilir. Seçenekler için `probe --help`, `convert --help` ve `verify --help` komutlarına bak.
 
 ## 1. Yokla
 
@@ -54,7 +54,7 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 | Seçenek | Ne zaman |
 |---|---|
 | `--ocr` | Türkçe tarama adaylarını yerel Tesseract ile okumak için. Gerekirse `--ocr-lang eng` veya `--ocr-lang tur+eng` ekle |
-| `--tables` | Çizgili tablolar için. `--ocr` ile taranmış sayfadaki alt alta veya yan yana tabloları ayrı ayrı aktarır. Dikdörtgen birleşik hücreli tabloları Markdown içinde HTML olarak yazar. Yatay ve dikey çizgiler koyu ve kesintisiz olmalı |
+| `--tables` | Seçilebilir metinde alt alta çizgili tabloları ve dikdörtgen birleşik hücreleri aktarır. Taramalarda `--ocr` da ekle. Taranmış sayfalarda yan yana tablolar da desteklenir. Birleşimli tablolar Markdown içinde HTML olarak yazılır |
 | `--ocr-check-numbers` | Taranmış tablodaki tutarları, tarihleri ve kodları yeniden okutmak için `--ocr --tables` ile kullan. İlk okumada rakam görülen hücrelere uygulanır |
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
@@ -75,7 +75,7 @@ uv run <skill>/scripts/pdf2md.py verify <çıktı>/<ad>.md girdi.pdf
 Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. `KABUL EDİLEBİLİR` sonucunda `--show` değerini fark sayısına çıkarıp listelenen **her** farkı ve her `UYARI` satırını açıkla.
 
 - `GÖRSEL KONTROL GEREKLİ` ve çıkış kodu 1, OCR yazısını doğrulayacak bağımsız metin bulunmadığını bildirir. Karma belgede karşılaştırma yalnız PDF'in kendi metnini kapsar. Yeni OCR bloklarında `verify` yalnız bütünlüğü kontrol eder. Özellikle sayıları, isimleri ve tarihleri görüntüden denetle, kontrol edemediklerini belirt.
-- `ocr_table_pages` taramadan tablo çıkarılan sayfaları gösterir. `ocr_tables` içindeki boyutları ve `merged_cells` içindeki birleşimleri PDF görüntüsüyle karşılaştır. HTML destekli bir okuyucuda `rowspan` ve `colspan` ile gösterilen hücrelere bak. Birleşik hücrenin konumu sol üst köşesidir.
+- Seçilebilir metinde `tables`, taramalarda `ocr_tables` kayıtlarını denetle. `ocr_table_pages` taramadan tablo çıkarılan sayfaları gösterir. Birleşimli tablolarda boyutları ve `merged_cells` içindeki birleşimleri PDF görüntüsüyle karşılaştır. HTML destekli bir okuyucuda `rowspan` ve `colspan` ile gösterilen hücrelere bak. Birleşik hücrenin konumu sol üst köşesidir. Dikey birleşimde metnin sırası değişebileceğinden `SIRA FARKI` sonucunda satırları PDF ile karşılaştır.
 - Önce `ocr_low_confidence_cells` içindeki hücreleri denetle. Birden fazla tablo aktarılmışsa `table` aynı sayfada çıktıdaki sırayı gösterir. Tablo, satır ve sütun 1'den başlar, başlık ilk satırdır. Liste boş olsa da tutarları ve boş hücrelerin yerini denetle.
 - `ocr_number_checks` varsa `different` kayıtlarındaki iki okumayı (`first`, `second`) görüntüyle karşılaştır. Markdown ilk okumayı korur. İkinci okumayı otomatik olarak doğru sayma. `unreadable` ve `skipped` hücrelerini elle denetle. `match` iki okumanın aynı olduğunu gösterir, ikisi de yanılabilir.
 - Tablo sonradan değiştiyse fark oranı sıfır olsa bile hücreleri PDF'ten kontrol et. `TAM EŞLEŞME` de ilk dönüşümde hücrelerin doğru yerleştiğini kanıtlamaz. Düz metne dönen tablo adaylarını `table_fallback_pages` alanında bulabilirsin.

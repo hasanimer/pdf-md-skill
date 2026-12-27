@@ -2,6 +2,8 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
+from pdfmotor import _grid_spans
+
 
 @dataclass
 class Grid:
@@ -103,29 +105,6 @@ def _broken(mask, step, stride, bands, cross, edges, other, tolerance):
     return False
 
 
-def _spans(horizontal, vertical):
-    """Sol üst köşeden sağa ve aşağı ilerle. Her birleşim tam ve içi bölünmemiş bir dikdörtgen olmalı."""
-    spans, used = {}, set()
-    for r in range(len(horizontal) - 1):
-        for c in range(len(vertical) - 1):
-            if (r, c) in used:
-                continue
-            right, bottom = c + 1, r + 1
-            while not vertical[right][r]:
-                right += 1
-            while not horizontal[bottom][c]:
-                bottom += 1
-            for y in range(r, bottom):
-                for x in range(c, right):
-                    if (horizontal[y][x] != (y == r) or horizontal[y + 1][x] != (y + 1 == bottom)
-                            or vertical[x][y] != (x == c) or vertical[x + 1][y] != (x + 1 == right)):
-                        return None
-                    used.add((y, x))
-            if right > c + 1 or bottom > r + 1:
-                spans[r, c] = bottom - r, right - c
-    return spans
-
-
 def _interrupted(mask, width, xbands, ybands):
     """Tek satırda kalan kopuk çizgi bile başka bir sütuna işaret edebilir."""
     for bands, cross, step, stride in ((xbands, ybands, 1, width), (ybands, xbands, width, 1)):
@@ -183,7 +162,7 @@ def grid_candidates(pixels, width, height, dpi):
         v = _edges(vertical, xbands, ybands, tolerance)
         if h is None or v is None:
             return []
-        spans = _spans(h, v)
+        spans = _grid_spans(h, v)
         if (spans is None or _broken(mask, width, 1, ybands, xbands, h, v, tolerance)
                 or _broken(mask, 1, width, xbands, ybands, v, h, tolerance)
                 or _interrupted(mask, width, xbands, ybands)):

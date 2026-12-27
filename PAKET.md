@@ -54,15 +54,27 @@ with Document("belge.pdf") as doc:
 | `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
 | `grids` | çizgili tablo adayı sayısı. `grids=True` istenmediyse 0 |
 | `grid_bounds` | adayların dış sınırları `[(x0, y0, x1, y1), ...]`. Birleşik hücreli tabloları da kapsayabilir |
-| `grid_boxes` | tam ızgaralar için `[(xs, ys), ...]`. `xs` sütun sınırlarını, `ys` satır sınırlarını artan sırada verir. `grids=True` istenmediyse iki liste de boştur |
+| `grid_boxes` | birleşimsiz tam ızgaralar için `[(xs, ys), ...]`. `xs` sütun sınırlarını, `ys` satır sınırlarını artan sırada verir |
+| `merged_grids` | dikdörtgen birleşimleri olan tablolar için `[(xs, ys, spans), ...]`. `spans` sözlüğü sol üst hücrenin `(satır, sütun)` konumunu kapladığı `(satır sayısı, sütun sayısı)` ile eşler. Konumlar sıfırdan başlar |
 | `broken` | sayfa bozuk olduğu için okunamadı; metin ve görsel alanları boştur, boyutu A4 varsayılır |
 
 Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` taşır; her span `text`, `size`, `font`, `bold` ve `ital`. Koordinatlar punto cinsindendir, başlangıç noktası sayfanın göründüğü yöndeki sol üst köşesidir. Parçalar dosyadaki çizim sırasındadır.
 
+`merged_grids` alanı 0.4.0 ile eklendi. `grids=True` verilmediyse üç tablo listesi de boştur. Örneğin `{(0, 0): (1, 3), (1, 0): (2, 1)}` ilk satırda üç sütunluk başlık ve ikinci satırdan itibaren ilk sütunda iki satırlık birleşim anlamına gelir.
+
+```python
+from pdfmotor import Document
+
+with Document("belge.pdf") as doc:
+    for page in doc.pages(grids=True):
+        for xs, ys, spans in page.merged_grids:
+            print(page.number, len(ys) - 1, len(xs) - 1, spans)
+```
+
 ## Sınırlar
 
 - OCR yapmaz: metin katmanı olmayan taramadan metin çıkmaz.
-- Tam ızgaraların sınırlarını verir. Hücre metnini, okuma sırasını ve paragrafları konumlardan siz kurarsınız. Birleşik, kesilmiş, iç içe veya 10.000 hücreden büyük tablolarda `grid_boxes` boş kalabilir.
+- Hücre metnini, okuma sırasını ve paragrafları konumlardan siz kurarsınız. Kesik çizgili, kırpılmış, iç içe veya 10.000 hücreden büyük tabloların sınırları çıkarılamayabilir. Büsbütün kaybolmuş bir kenar birleşim gibi görünebilir.
 - Arapça ve İbranice gibi sağdan sola yazıların harflerini okuma sırasına koymaz; parçalar soldan sağa, sayfada göründüğü gibi gelebilir.
 - Parolalı belgeyi açmaz.
 - ActualText etiketinde (metnin PDF'e yazılmış asıl yazımı) başka harflerle birlikte duran U+FFFF üstü harfi (`𝑥`, emoji) atlar.
@@ -77,11 +89,11 @@ Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFiu
 
 - `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
-- Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. Both attributes default to empty lists. Cell text must be assigned separately.
+- Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. For grids with merged cells, `page.merged_grids` (added in 0.4.0) gives `(xs, ys, spans)` triples. Each entry in `spans` maps a zero-based top-left `(row, column)` to `(rowspan, colspan)`. All three lists default to empty. Assign text to the cells separately. A completely missing edge may be indistinguishable from a merge.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
 - `doc.truncated` checks for the final record's `%%EOF` marker. `doc.save_visible(path)` raises `ValueError` if the destination points to the source PDF, including through a link.
 - `page.images` contains pairs of page coverage and image identity. The identity uses pixel dimensions and a SHA-256 digest of the raw image data. Treat `None` as unknown when the data is unavailable or exceeds 32 MiB.
-- No OCR, no reading order, columns, paragraphs or table cells, no password-protected files. Right-to-left text (Arabic, Hebrew) is not put into reading order. Characters above U+FFFF are skipped when an ActualText tag mixes them with other text.
+- The engine does not perform OCR, reconstruct reading order or paragraphs, assign text to cells, or open password-protected files. Right-to-left text (Arabic, Hebrew) is not put into reading order. Characters above U+FFFF are skipped when an ActualText tag mixes them with other text.
 - PDFium is not thread-safe. Calls through `pdfmotor` are serialised; use processes for speed.
 
 Docstrings and error messages are in Turkish. The interface may change before 1.0.

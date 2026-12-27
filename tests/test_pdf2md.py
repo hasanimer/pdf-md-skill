@@ -1073,14 +1073,14 @@ def test_tables_with_markers(tmp):
 
 
 def test_tables_fallback(tmp):
-    """İki sütun veya birleşik hücre görünce tablo uydurulmaz, metin olduğu gibi kalır."""
+    """Çizgisiz sütunlar ve yarım çizgi birleşim sayılmaz, metin olduğu gibi kalır."""
     def page(p, n):
         if n == 2:
             for y in (160, 190, 220, 250):
                 p.draw_line((72, y), (420, y))
             for x in (72, 420):
                 p.draw_line((x, 160), (x, 250))
-            p.draw_line((240, 190), (240, 250))
+            p.draw_line((240, 176), (240, 250))
         put(p, 80, 180, f"Belge {n}")
         for y, label, value in [(210, "Yıl", "2025"), (240, "Adet", "607")]:
             put(p, 80, y, label)
@@ -1089,7 +1089,32 @@ def test_tables_fallback(tmp):
     _, plain = converted(files)
     _, md = converted(files, "--tables")
     assert md == plain and md.count("607") == 2, md
-    assert json.loads(read(files[2][:-3] + ".rapor.json"))["counts"]["tables"] == 0
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert report["counts"]["tables"] == 0 and report["table_fallback_pages"] == [2]
+    exact(files)
+
+
+def test_tables_dashed_column(tmp):
+    """Kesik çizgiyle ayrılmış iki sütunun verileri aynı hücreye yığılmasın."""
+    def page(p, n):
+        for y in (125, 165, 205):
+            p.draw_line((50, y), (500, y))
+        for x in (50, 210, 500):
+            p.draw_line((x, 125), (x, 205))
+        if n == 1:
+            p.draw_line((330, 125), (330, 205), dashes="[3 3] 0")
+        else:
+            for y in range(125, 205, 10):
+                p.draw_line((330, y), (330, y + 5))
+        for x, title, value in ((60, "Ürün", "Kitap"), (220, "Adet", "35"), (340, "Tutar", "700")):
+            put(p, x, 150, title)
+            put(p, x, 190, value)
+    files = draw_pdf(tmp, "kesik-sutun", 2, page)
+    _, plain = converted(files)
+    result, md = converted(files, "--tables")
+    assert md == plain and "ayrılamadı" in result and md.count("35") == md.count("700") == 2, (result, md)
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert not report["tables"] and report["table_fallback_pages"] == [1, 2]
     exact(files)
 
 
@@ -1158,12 +1183,13 @@ def test_tables_uncertain_boundary(tmp):
 
 
 def test_tables_merged_near_top(tmp):
-    """Birleşik hücre yüzünden düz metne dönülse de tekrarlanan tablo tutarı üstbilgi sanılmaz."""
+    """Hem birleşimli hem eksik çizgili tablolarda tekrarlanan tutar üstbilgi sanılmaz."""
     def page(p, n):
         for y in (30, 57, 84, 111):
             p.draw_line((50, y), (280, y))
         for x in (50, 165, 280):
-            p.draw_line((x, 57 if x == 165 else 30), (x, 111))
+            start = 44 if n == 5 else 57
+            p.draw_line((x, start if x == 165 else 30), (x, 111))
         put(p, 58, 48, "Asgari ödenen")
         put(p, 58, 75, "Harç")
         put(p, 173, 75, str(n * 100))
@@ -1172,8 +1198,227 @@ def test_tables_merged_near_top(tmp):
         put(p, 72, 300, "Hesap kapandı.")
     files = draw_pdf(tmp, "birlesik", 5, page)
     _, md = converted(files, "--tables")
-    assert md.count("Asgari ödenen") == 5 and all(f"Hesap {n}" in md for n in range(102, 107)), md
-    assert not json.loads(read(files[2][:-3] + ".rapor.json"))["dropped"]
+    assert md.count("Asgari ödenen") == 5 and md.count('<th colspan="2">Asgari ödenen</th>') == 4, md
+    assert all(f"<td>Hesap</td><td>{n}</td>" in md for n in range(102, 106)) and "Hesap 106" in md
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert not report["dropped"] and report["table_fallback_pages"] == [5]
+    exact(files)
+
+
+def vector_merge(p, top=110, title="Stok"):
+    """Üç sütuna yayılan başlık, altında dikey birleşim."""
+    for x in (50, 180, 310, 510):
+        p.draw_line((x, top + (40 if x in (180, 310) else 0)), (x, top + 120))
+    for offset in (0, 40, 80, 120):
+        p.draw_line((180 if offset == 80 else 50, top + offset), (510, top + offset))
+    put(p, 163, top + 24, title)
+    put(p, 60, top + 64, "Ortak")
+    put(p, 190, top + 64, "Kalem")
+    put(p, 320, top + 64, "125,40")
+    put(p, 190, top + 104, "Defter")
+
+
+def test_vector_merge_structure(tmp):
+    """Yatay, dikey ve boş hücreler. Aynı metin sayfa işaretli bölümde de kalmalı."""
+    def page(p, n):
+        put(p, 50, 90, "Sayım başladı.")
+        vector_merge(p, title="Malzeme tablosu")
+        put(p, 50, 270, "Sayım bitti.")
+    files = draw_pdf(tmp, "sayim", 1, page)
+    _, plain = converted(files)
+    assert "<table>" not in plain
+    result, md = converted(files, "--tables", "--page-markers", "--split-level", "1")
+    table = ('<table>\n<tr><th colspan="3">Malzeme tablosu</th></tr>\n'
+             '<tr><td rowspan="2">Ortak</td><td>Kalem</td><td>125,40</td></tr>\n'
+             '<tr><td>Defter</td><td></td></tr>\n</table>')
+    assert "2 birleşik hücre" in result and "Sayım başladı.\n\n" + table + "\n\nSayım bitti." in md, md
+    assert any(table in read(f) for f in Path(files[1], "bolumler").glob("*.md"))
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    rec, = report["tables"]
+    assert rec["page"] == 1 and rec["rows"] == 3 and rec["columns"] == 3
+    assert rec["merged_cells"] == [{"row": 1, "column": 1, "rowspan": 1, "colspan": 3},
+                                   {"row": 2, "column": 1, "rowspan": 2, "colspan": 1}]
+    assert report["counts"]["tables"] == 1 and not report["table_fallback_pages"]
+    exact(files)
+
+
+def test_vector_merge_tampering(tmp):
+    """Metin aynı kalsa da birleşim değişikliği, hücre kayması veya ek etiket kabul edilmez."""
+    files = draw_pdf(tmp, "degisen", 1, lambda p, n: vector_merge(p))
+    converted(files, "--tables")
+    exact(files)
+    for pair in [('rowspan="2"', 'rowspan="1"'), ('colspan="3"', 'colspan="2"'),
+                 ("<td>Defter</td><td></td>", "<td></td><td>Defter</td>"),
+                 ("Kalem", "<strong>Kalem</strong>"), ("125,40", "129,40")]:
+        out, code = replaced(files, pair)
+        assert code and "BAŞARISIZ" in out and "hücre düzeni" in out, out
+    assert "EKSİK [1] 5 FAZLA [1] 9" in out, out
+
+
+def test_vector_merge_escaping(tmp):
+    """Gerçek HTML görünümlü yazı, yıldızlar ve eksi işareti bir kez kaçırılıp geri okunur."""
+    def page(p, n):
+        vector_merge(p, title="<sup>2</sup> &amp; A|B **x**")
+        put(p, 320, 214, "- 38,50 < 42 & 10 > 5")
+    files = draw_pdf(tmp, "ozel", 1, page)
+    _, md = converted(files, "--tables")
+    assert "&lt;sup&gt;2&lt;/sup&gt; &amp;amp; A|B **x**" in md, md
+    assert "<td>- 38,50 &lt; 42 &amp; 10 &gt; 5</td>" in md
+    exact(files)
+    out, code = replaced(files, ("- 38,50", "38,50"))
+    assert code and "EKSİK [1] -" in out, out
+
+
+def test_vector_merge_styles(tmp):
+    """Kalın, italik ve üst simge hücrede HTML biçimindedir. Asıl işaretler Markdown'a dönüşmez."""
+    def page(p, n):
+        vector_merge(p)
+        put(p, 320, 214, "Alan", font="hebo")
+        put(p, 360, 214, "birim", font="heit")
+        put(p, 400, 214, "10")
+        put(p, 413, 209, "2", size=7)
+    files = draw_pdf(tmp, "vurgu", 1, page)
+    _, md = converted(files, "--tables")
+    assert "<strong>Alan" in md and "<em>birim" in md and "<sup>2</sup>" in md, md
+    assert "EKSİK [1] 2" in replaced(files, ("<sup>2</sup>", ""))[0]
+
+
+def test_vector_merge_rectangular(tmp):
+    """Sanal satır ve sütun çizgilerini aşan metin 2x2 birleşimde bir kez yazılır."""
+    def page(p, n):
+        for x in (50, 180, 310, 510):
+            p.draw_line((x, 110), (x, 150 if x == 180 else 230))
+        for y in (110, 150, 190, 230):
+            p.draw_line((310 if y == 190 else 50, y), (510, y))
+        for x, val in [(60, "Pazartesi"), (190, "Salı"), (320, "Çarşamba")]:
+            put(p, x, 134, val)
+        put(p, 165, 192, "Bakım arası")
+        put(p, 320, 174, "Kesim")
+        put(p, 320, 214, "Teslim")
+    files = draw_pdf(tmp, "dikdortgen", 1, page)
+    _, md = converted(files, "--tables")
+    assert '<td rowspan="2" colspan="2">Bakım arası</td><td>Kesim</td>' in md, md
+    assert md.count("Bakım arası") == 1 and "<tr><td>Teslim</td></tr>" in md
+
+
+def test_vector_merge_mixed(tmp):
+    """Önce HTML sonra normal Markdown. Filtre yalnız ilk tablonun biçimini etkiler."""
+    def page(p, n):
+        vector_merge(p)
+        put(p, 50, 270, "Ek bilgiler.")
+        for y in (300, 340, 380):
+            p.draw_line((50, y), (310, y))
+        for x in (50, 180, 310):
+            p.draw_line((x, 300), (x, 380))
+        for y, key, val in [(324, "Birim", "Adet"), (364, "Kutu", "15")]:
+            put(p, 60, y, key)
+            put(p, 190, y, val)
+    files = draw_pdf(tmp, "iki", 1, page)
+    _, md = converted(files, "--tables", "--drop", "Kalem", "--keep", "125")
+    assert md.index("</table>") < md.index("Ek bilgiler.") < md.index("| Birim | Adet |")
+    exact(files)
+    _, md = converted(files, "--tables", "--drop", "Kalem")
+    assert "Kalem" not in md and "125,40" not in md and "Defter" in md and "<table>" not in md
+    assert "| Kutu | 15 |" in md
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert report["table_fallback_pages"] == [1] and report["counts"]["tables"] == 1
+
+
+def test_vector_merge_report(tmp):
+    """Çakışan, aşırı büyük veya görünür biçimle uyumsuz rapor tam eşleşme alamaz."""
+    files = draw_pdf(tmp, "rapor", 1, lambda p, n: vector_merge(p))
+    converted(files, "--tables")
+    path = Path(files[2][:-3] + ".rapor.json")
+    report = json.loads(read(path))
+    rec, = report["tables"]
+    first, second = rec["merged_cells"]
+    for invalid in (dict(rows=True), dict(columns=100000), dict(merged_cells=None),
+                    dict(merged_cells=[first, first]), dict(merged_cells=[dict(first, colspan=4)])):
+        report["tables"] = [dict(rec, **invalid)]
+        path.write_text(json.dumps(report), encoding="utf-8")
+        assert "rapor bozuk" in run("verify", files[2], files[0], ok=False)
+    report["tables"] = [dict(rec, merged_cells=[dict(first, colspan=2), second])]
+    path.write_text(json.dumps(report), encoding="utf-8")
+    assert "BAŞARISIZ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_vector_merge_border(tmp):
+    """Sanal çizgiden geçmek serbest, gerçek hücre sınırından geçmek belirsizdir."""
+    def page(p, n):
+        vector_merge(p)
+        put(p, 284, 214, "Sınırı aşan")
+    files = draw_pdf(tmp, "tasan", 1, page)
+    _, plain = converted(files)
+    result, md = converted(files, "--tables")
+    assert md == plain and "Sınırı aşan" in md and "ayrılamadı" in result, (result, md)
+    assert json.loads(read(files[2][:-3] + ".rapor.json"))["table_fallback_pages"] == [1]
+
+
+def test_vector_merge_layout_order(tmp):
+    """Tablodan sonra çizilmiş üst satır, konumla bağımsız olarak doğrulanır. Değişik içeriği kabul etme."""
+    import contextlib, io
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    title = "Malzemelerin dönem sonu sayımı"
+    def page(p, n):
+        vector_merge(p)
+        put(p, 50, 70, title)
+    files = draw_pdf(tmp, "sira", 1, page)
+    _, md = converted(files, "--tables")
+    table = "Stok\nOrtak Kalem 125,40\nDefter"
+    raw, visible = table + "\n" + title, title + "\n" + table
+
+    def verify():
+        stream = io.StringIO()
+        with patch.object(sys, "argv", [SCRIPT, "verify", files[2], files[0]]), \
+                patch.object(pdf2md, "reference_pages", return_value=([[(1, raw)]], "pdftotext")), \
+                patch.object(pdf2md, "pdftotext", return_value=([visible], [])) as check, \
+                contextlib.redirect_stdout(stream):
+            try:
+                pdf2md.main()
+            except SystemExit as exc:
+                return exc.code, stream.getvalue(), check
+        raise AssertionError("verify çıkış kodu vermedi")
+
+    code, out, check = verify()
+    assert code == 0 and "TAM EŞLEŞME" in out and "pdftotext -layout" in out, out
+    assert check.call_count == 1 and check.call_args.args[-1] == ["-layout"]
+    for old, new in (("125,40", "125,04"), ('rowspan="2"', 'rowspan="1"'), (title, "Farklı başlık")):
+        Path(files[2]).write_text(md.replace(old, new), encoding="utf-8")
+        code, out, check = verify()
+        assert "TAM EŞLEŞME" not in out and not check.called, out
+
+
+def test_vector_merge_layout_limits(tmp):
+    """Atlanan sayfa, sayfa değiştiren metin ve farklı sıra bağımsız doğrulama sayılmaz."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    files = draw_pdf(tmp, "sinir", 2, lambda p, n: vector_merge(p))
+    raw = [(1, "Kuzey merkezi\nStok"), (2, "Güney merkezi\nDepo")]
+    expected = ["Stok Kuzey merkezi", "Depo Güney merkezi"]
+    before = {"a": len(pdf2md.clean("".join(expected))), "removed": {}}
+    for texts, skipped in ((expected, [2]), (expected[:1], []),
+                           (["Stok Kuzey", "merkezi Depo Güney merkezi"], []),
+                           ([raw[0][1], raw[1][1]], []), (["Stok Kuzey merkezi", "Depo Güney merkez"], [])):
+        with patch.object(pdf2md, "pdftotext", return_value=(texts, skipped)):
+            assert pdf2md.table_order_match(files[0], raw, {}, pdf2md.clean("".join(expected)), "", before) is None
+
+
+def test_vector_merge_with_ocr(tmp):
+    """HTML biçimi ortak olsa da yalnızca taramadan gelen tabloyu metin karşılaştırması dışında tut."""
+    def page(p, n):
+        if n == 1:
+            vector_merge(p)
+        else:
+            grey(p, p.rect)
+    files = draw_pdf(tmp, "iki-kaynak", 2, page)
+    text, report = scanned_conversion(files, "--page-markers", **merged_scan())
+    assert text.count("<table>") == 2 and report["counts"]["tables"] == 2
+    assert [t["page"] for t in report["tables"]] == [1] and report["ocr_table_pages"] == [2]
+    assert "4 birleşik hücre" in exact(files, "KABUL EDİLEBİLİR")
+    out, code = replaced(files, ("125,40", "120,40"))
+    assert code and "BAŞARISIZ" in out and "EKSİK [1] 5 FAZLA [1] 0" in out, out
+    assert "OCR metni" in replaced(files, ("12,00 TL", "19,00 TL"))[0]
 
 
 def test_tables_text_on_border(tmp):

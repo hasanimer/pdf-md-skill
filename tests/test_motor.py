@@ -580,10 +580,11 @@ def test_grids(tmp):
     path = drawn(tmp, table)
     with pdfmotor.Document(path) as doc:
         default = doc.page(1)
-        assert default.grid_boxes == default.grid_bounds == []
+        assert default.grid_boxes == default.grid_bounds == default.merged_grids == []
         page, = doc.pages(grids=True)
         assert page.grid_bounds == [(72, 100, 400, 180)]
         assert page.grids == 1 and page.grid_boxes == [([72, 154, 236, 318, 400], [100, 120, 140, 160, 180])]
+        assert not page.merged_grids
     assert first_page(drawn(tmp, frame), grids=True).grids == 0
 
 
@@ -598,6 +599,7 @@ def test_grids_outside_the_crop(tmp):
         page = first_page(path, grids=True)
         assert page.grids == count, top
         assert page.grid_boxes == ([([72, 154, 236, 318, 400], [10, 30, 50, 70, 90])] if top == 90 else []), top
+        assert not page.merged_grids
 
 
 def test_grid_cell_edges(tmp):
@@ -611,11 +613,11 @@ def test_grid_cell_edges(tmp):
     assert page.grid_boxes == [([662, 702, 742], [100, 150, 200])], page.grid_boxes
     for style in ({"color": None, "fill": (0.9, 0.9, 0.9)}, {"stroke_opacity": 0}):
         page = first_page(drawn(tmp, lambda p: cells(p, **style)), grids=True)
-        assert page.grids == 1 and not page.grid_boxes
+        assert page.grids == 1 and not page.grid_boxes and not page.merged_grids
 
 
 def test_incomplete_grids(tmp):
-    """Birleşik hücre, çizgi ortasında boşluk ya da kenardan taşma varsa tablo sayılır ama sınırları verilmez."""
+    """Birleşim ancak çizgi hücre sınırında bittiğinde alınır. grid_boxes yalnız tam ızgaralara ayrılır."""
     def table(p):
         p.draw_rect(pymupdf.Rect(100, 100, 300, 300))
         p.draw_line((100, 200), (300, 200))
@@ -625,6 +627,118 @@ def test_incomplete_grids(tmp):
         page = first_page(drawn(tmp, table), grids=True)
         assert page.grids == 1 and not page.grid_boxes, segments
         assert page.grid_bounds == [(100, min(start for start, _ in segments), 300, 300)]
+        expected = [([100, 200, 300], [100, 200, 300], {(1, 0): (1, 2)})] if segments == ((100, 200),) else []
+        assert page.merged_grids == expected, (segments, page.merged_grids)
+
+
+def test_merged_cells_mixed(tmp):
+    """Satır ve sütun birleşimleri ayrı ayrı kaydedilir. Kesintili iç çizgide iki parça da kullanılır."""
+    def table(p):
+        p.draw_rect(pymupdf.Rect(100, 100, 400, 300))
+        for y in (150, 200, 250):
+            p.draw_line((200 if y == 200 else 100, y), (400, y))
+        p.draw_line((200, 150), (200, 300))
+        p.draw_line((300, 100), (300, 200))
+        p.draw_line((300, 250), (300, 300))
+    path = drawn(tmp, table)
+    page = first_page(path, grids=True)
+    assert page.grids == 1 and page.grid_boxes == []
+    spans = {(0, 0): (1, 2), (1, 0): (2, 1), (2, 1): (1, 2)}
+    assert page.merged_grids == [([100, 200, 300, 400], [100, 150, 200, 250, 300], spans)], page.merged_grids
+    cropped = drawn(tmp, table, finish=lambda doc: doc[0].set_cropbox(pymupdf.Rect(0, 110, 595, 842)))
+    page = first_page(cropped, grids=True)
+    assert page.grids == 1 and not page.merged_grids and not page.grid_boxes
+
+
+def test_merged_segmented_edges(tmp):
+    """Üç parçalı dış kenarın ortası hiçbir dik çizgiye değmez. Yatay ve dikey biçimleri dene."""
+    def table(p):
+        for y in (100, 150, 200):
+            for x in (100, 200, 300):
+                p.draw_line((x, y), (x + 100, y))
+        for x in (100, 200, 300, 400):
+            p.draw_line((x, 150 if x in (200, 300) else 100), (x, 200))
+    page = first_page(drawn(tmp, table), grids=True)
+    assert page.merged_grids == [([100, 200, 300, 400], [100, 150, 200], {(0, 0): (1, 3)})], page.merged_grids
+    rotated = drawn(tmp, table, finish=lambda doc: doc[0].set_rotation(90))
+    page = first_page(rotated, grids=True)
+    assert page.merged_grids == [([642, 692, 742], [100, 200, 300, 400], {(0, 1): (3, 1)})], page.merged_grids
+
+
+def test_merged_rectangles(tmp):
+    """Ayrı çizilen kutuların ortak kenarlarını birleştir. Dönüşte sol üst konum da yön değiştirir."""
+    def table(p):
+        p.draw_rect(pymupdf.Rect(100, 100, 300, 200))
+        for x, y in ((300, 100), (300, 150), (100, 200), (200, 200), (300, 200)):
+            p.draw_rect(pymupdf.Rect(x, y, x + 100, y + 50))
+    page = first_page(drawn(tmp, table), grids=True)
+    assert page.merged_grids == [([100, 200, 300, 400], [100, 150, 200, 250], {(0, 0): (2, 2)})], page.merged_grids
+    rotated = drawn(tmp, table, finish=lambda doc: doc[0].set_rotation(90))
+    page = first_page(rotated, grids=True)
+    assert page.merged_grids == [([592, 642, 692, 742], [100, 200, 300, 400], {(0, 1): (2, 2)})], page.merged_grids
+
+
+def test_merged_grids_in_order(tmp):
+    """Ayrı tabloların birleşimleri, nesnelerin yazılma sırasından bağımsızdır."""
+    def tables(p):
+        for x, y in ((110, 400), (320, 100), (100, 100), (320, 400)):
+            p.draw_rect(pymupdf.Rect(x, y, x + 200, y + 100))
+            p.draw_line((x, y + 50), (x + 200, y + 50))
+            p.draw_line((x + 100, y if (x, y) == (320, 400) else y + 50), (x + 100, y + 100))
+    page = first_page(drawn(tmp, tables), grids=True)
+    assert page.grids == 4 and page.grid_boxes == [([320, 420, 520], [400, 450, 500])], page.grid_boxes
+    assert [(xs[0], ys[0]) for xs, ys, _ in page.merged_grids] == [(100, 100), (320, 100), (110, 400)]
+
+
+def test_merged_grids_ambiguous(tmp):
+    """Eksik çerçeve, L biçimi, kesik çizgi veya görünmez çizgi birleşim sayılmaz."""
+    def table(p):
+        p.draw_line((100, 100), (300 if issue != "open" else 200, 100))
+        p.draw_line((100, 300), (300, 300))
+        for x in (100, 300):
+            p.draw_line((x, 100), (x, 300))
+        p.draw_line((200 if issue == "L" else 100, 200), (300, 200))
+        p.draw_line((200, 200), (200, 300))
+        if issue == "partial":
+            p.draw_line((200, 120), (200, 180))
+        elif issue == "short":
+            p.draw_line((200, 100), (200, 106))
+        elif issue == "dashed":
+            p.draw_line((200, 100), (200, 200), dashes="[3 3] 0")
+        elif issue == "invisible":
+            p.draw_line((200, 100), (200, 200), stroke_opacity=0)
+        elif issue == "white":
+            p.draw_line((200, 100), (200, 200), color=(1, 1, 1))
+    for issue in ("open", "L", "partial", "short", "dashed", "invisible", "white"):
+        page = first_page(drawn(tmp, table), grids=True)
+        assert page.grids == 1 and not page.grid_boxes and not page.merged_grids, (issue, page.merged_grids)
+
+
+def test_grid_missing_axis(tmp):
+    """Üç sütunu ikiye veya üç satırı ikiye indirmek yerine belirsiz sınırı bildir."""
+    def table(p):
+        p.draw_rect(pymupdf.Rect(100, 100, 400, 400))
+        p.draw_line((100, 200), (400, 200))
+        p.draw_line((200, 100), (200, 400))
+        p.draw_line((300, 100), (300, 400), **(style if vertical else {}))
+        p.draw_line((100, 300), (400, 300), **({} if vertical else style))
+    for vertical in (False, True):
+        for style in ({"dashes": "[3 3] 0"}, {"stroke_opacity": 0}, {"color": (1, 1, 1)}):
+            page = first_page(drawn(tmp, table), grids=True)
+            assert page.grids == 1 and not page.grid_boxes and not page.merged_grids, (vertical, style)
+
+
+def test_nested_merged_grid(tmp):
+    """Birleşik hücreye çizilmiş ikinci tablo iki bağımsız tablo gibi sunulmaz."""
+    def tables(p):
+        p.draw_rect(pymupdf.Rect(100, 100, 300, 300))
+        p.draw_line((100, 200), (300, 200))
+        p.draw_line((200, 200), (200, 300))
+        p.draw_rect(pymupdf.Rect(130, 120, 270, 180))
+        p.draw_line((130, 150), (270, 150))
+        p.draw_line((200, 120), (200, 180))
+    page = first_page(drawn(tmp, tables), grids=True)
+    assert page.grids == 2 and not page.grid_boxes and not page.merged_grids
 
 
 def test_nested_grids(tmp):
@@ -1144,7 +1258,7 @@ def test_broken_page_is_reported(tmp):
         pages = list(doc.pages(grids=True))
         assert not doc.save_visible(os.path.join(tmp, "gorunen.pdf")) and not doc.is_blank(2)
     assert [page.broken for page in pages] == [False, True, False] and not pages[1].pieces and pages[2].pieces
-    assert not pages[1].grid_boxes
+    assert not pages[1].grid_boxes and not pages[1].merged_grids
 
 
 def test_markdown_is_stripped_without_losing_text():
