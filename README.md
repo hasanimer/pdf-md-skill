@@ -171,6 +171,7 @@ Sık gereken seçenekler:
 | `--ocr` | Tarama olarak algılanan sayfaları Türkçe okur |
 | `--ocr-lang tur+eng` | `--ocr` ile Türkçe ve İngilizceyi birlikte kullanır. İki dil paketi de kurulu olmalı |
 | `--tables` | Çizgili tabloları ve dikdörtgen birleşik hücreleri aktarır. Taranmış sayfalar için `--ocr` da ekleyin |
+| `--join-tables` | `--tables` seçeneğini açar. Ardışık sayfalarda aynı başlıkla devam eden basit metin tablolarını tek tabloda toplar |
 | `--ocr-check-numbers` | `--ocr --tables` ile taranmış tablolarda rakam içeren hücreleri ayrı ayrı yeniden okur ve farkları raporlar |
 | `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
 | `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
@@ -210,6 +211,23 @@ Aynı kenarın bitişik parçaları tek çizgi sayılır. Kesik veya yarım kala
 
 Yan yana tablolarda `--drop` ve `--keep` her tablonun kendi satırlarına uygulanır. Örneğin `--drop 'Kira'` solda eşleşen satırı kaldırır. Sağda aynı yükseklikte duran satırda bu sözcük yoksa o satır ve sağ tablonun biçimi korunur. Tablonun yanındaki bir sayı sayfa numarası gibi görünse de otomatik olarak silinmez.
 
+**Birkaç sayfaya yayılan tablolar.** Aynı liste birden fazla sayfada devam ediyorsa `--join-tables` kullanın. Başlık bir kez yazılır. Aynı veriyi taşıyan satırlar ve boş hücreler korunur. Yalnız `--tables` kullanırsanız her sayfanın tablosu ayrı kalır.
+
+```bash
+uv run scripts/pdf2md.py convert belge.pdf belge-md --join-tables --page-markers
+uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
+```
+
+Birleştirme yalnız seçtiğiniz aralıktaki ardışık sayfalarda uygulanır. Her sayfada tek bir çizgili tablo bulunmalı ve metin seçilebilir olmalıdır. Taranmış tablolar ve birleşik hücreli tablolar ayrı kalır.
+
+- İlk tablo sayfanın alt %15'inde bitmeli, sonraki tablo sayfanın üst %15'inde başlamalıdır. Arada bir bölüm başlığı veya başka metin kalırsa tablolar ayrılır.
+- Başlık satırı Markdown biçimiyle birlikte aynı olmalı ve en az iki hücresi harf içermelidir. Sayfa boyutları ve her sütun sınırının yatay konumu ilk sayfaya göre en fazla 2 punto değişebilir.
+- Başlık satırını `--keep` ile korursanız her sayfada kalır. Son satırda tek başına “Toplam”, “Genel toplam”, “Total” veya “Grand total” yazan bir hücre varsa bu tablonun sonuna yeni sayfa eklenmez.
+
+`--page-markers` ile devam sayfasının işareti ilk veri satırının ilk hücresine girer. Örneğin `<!-- s. 2 -->` Markdown kaynağında görünür ve tabloyu bölmez. `verify` her sayfayı karşılaştırırken ortak başlığı geçici olarak o sayfanın satırlarına ekler ve sayfadaki tablonun içerik özetini kontrol eder.
+
+**Sayfa geçişlerini PDF'ten denetleyin.** Başlıkları ve sütunları aynı olan iki bağımsız liste de bu koşulları sağlayabilir. `TAM EŞLEŞME` metnin korunduğunu gösterir. Ayrı listeler için yalnız `--tables` kullanın.
+
 **Taranmış tablolar.** `--ocr --tables` bir sayfadaki ayrı tabloları yukarıdan aşağıya, aynı hizadakileri soldan sağa aktarır. Her tabloyu ayrı bir blok olarak yazar. Aradaki açıklamaları ve başlıkları korur. Yatay ve dikey çizgilerin koyu ve kesintisiz olması gerekir.
 
 **Birleşik hücreler.** Hem seçilebilir metinde hem taramalarda, bir hücre birden çok satırı veya sütunu kaplıyorsa dönüştürücü o tabloyu Markdown dosyasına HTML olarak yazar. `rowspan` satır sayısını, `colspan` sütun sayısını belirtir. Örneğin üç sütuna yayılan başlık `<th colspan="3">Ofis malzemeleri</th>` olarak bir kez yazılır. Birleşimleri görmek için HTML gösterebilen bir Markdown okuyucu kullanın. Diğer tablolar normal Markdown biçiminde kalır.
@@ -232,7 +250,9 @@ Ek işlem bütün tablolardaki düşük güvenli hücrelere öncelik verir. Birl
 
 | Rapordaki alan | Anlamı |
 |---|---|
-| `counts.tables` | Dönüştürülen toplam tablo sayısı |
+| `counts.tables` | Çıktıdaki toplam tablo sayısı. Birkaç sayfadan birleştirilen her tablo bir kez sayılır |
+| `counts.joined_tables` | `--join-tables` kullanıldığında birden fazla sayfadan oluşturulan tablo sayısı |
+| `tables[].parts` | Birleştirilen her tabloda kaynak sayfaların sıralı listesi. Her parçada sayfa numarası (`page`), başlık hariç satır sayısı (`data_rows`) ve özgün tablonun içerik özeti (`sha256`) bulunur |
 | `tables` | PDF'in metin katmanından gelen tabloların sayfaları ve içerik özetleri. Birleşik hücreli tablolarda ayrıca `rows`, `columns` ve `merged_cells` bulunur. Konumlar 1'den başlar |
 | `ocr_table_pages` | Taranmış görüntüden tablo çıkarılan sayfalar |
 | `ocr_tables` | Her tablonun sayfası, sayfadaki sıra numarası (`table`), boyutları (`rows`, `columns`) ve birleşik hücreleri (`merged_cells`). Birleşimde sol üst hücrenin konumu, `rowspan` ve `colspan` verilir |
@@ -242,7 +262,7 @@ Ek işlem bütün tablolardaki düşük güvenli hücrelere öncelik verir. Birl
 
 Bir sayfada birden fazla tablo aktarılmışsa `ocr_low_confidence_cells` ve `ocr_number_checks` kayıtlarında `table` da bulunur. Numaralar her sayfada 1'den başlar ve çıktıdaki tablo sırasını izler. Birleşik hücre için sol üst köşenin satır ve sütununa bakın.
 
-`--raw-text` ile `--tables` veya `--ocr` birlikte kullanılamaz.
+`--raw-text` ile `--tables`, `--join-tables` veya `--ocr` birlikte kullanılamaz.
 
 ## Nasıl çalışır
 
@@ -274,7 +294,7 @@ flowchart TD
 
 - OCR özel olarak açılır. Metinli sayfalardaki tek tek resimleri okumaz. Düşük çözünürlük, eğik sayfa ve el yazısı hatalara yol açabilir.
 - Başlıkları, düzeylerini ve paragraf sınırlarını yazı tipinden ve konumdan tahmin eder; yanılabilir. Başlıkları gövdeyle aynı yazı stilinde olan belgede hiç başlık çıkmayabilir; o zaman `convert` `Başlıklar    : yok` yazar. Uzun bir başlığın hemen altındaki numarasız ikinci başlık ona yapışabilir.
-- `--tables` olmadan tablolar düz metne dönüşür. Görseller aktarılmaz.
+- `--tables` veya `--join-tables` seçilmedikçe tablolar düz metne dönüşür. Görseller aktarılmaz.
 - Yan yazılmış metin aktarılmaz. `probe` sayfasıyla bildirir; `verify` atılan satırlar arasında gösterir, ancak uzunsa ayrıca uyarır.
 - Arapça ve İbranice alıntıların harfleri ters ya da karışık sırada çıkabilir; bunları PDF'ten denetleyin.
 - Dipnotlar sayfadaki yerlerinde kalır. Sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir. Dipnot işaretleri `<sup>` olur. Yalnızca yazı konumuyla oluşturulan üst ve alt simgeler düz metne katılabilir. Metinde ayrı karakter olarak bulunan `²` veya `₂` gibi rakamları `verify` ayırt eder ve örneğin `10²` yerine `102` yazıldığında uyarır.
@@ -361,6 +381,8 @@ uv run scripts/pdf2md.py verify output/document.md document.pdf
 `probe` assesses suitability for the default conversion. For scans, install Tesseract and the relevant language data. Run `tesseract --list-langs` to check availability. The default is Turkish (`tur`). For English, add `--ocr --ocr-lang eng` to the conversion command. Only pages detected as scans are sent to local Tesseract.
 
 Use `--tables` for ruled tables with selectable text, including merged cells. No OCR is needed. Stacked and side-by-side tables are processed separately. When their top edges are within 3 points, the converter finishes the left table before starting the next one. The `--drop` and `--keep` filters apply to rows within each table. An incomplete rule can leave one table as plain text while the adjacent table keeps its columns. Text spanning two tables can cause both to fall back to plain text. Use `--ocr --tables` for scans with dark, continuous horizontal and vertical rules. Separate tables appear from top to bottom and, when aligned, from left to right. The first row becomes the header. Empty cells retain their positions. Both vector and scanned tables with rectangular merged cells use HTML `rowspan` and `colspan` inside the Markdown file. Other tables use standard pipe syntax. Ambiguous boundaries can cause the page to fall back to plain OCR text. Neither option can be combined with `--raw-text`.
+
+For a list that continues across pages, use `--join-tables`. It enables `--tables` and keeps a single header when consecutive pages have one simple ruled text table each, matching headers and aligned columns near the page break. Scanned tables and tables with merged cells stay separate. With `--page-markers`, the first data cell on each continuation page contains the page number as an HTML comment. See `counts.joined_tables` and each joined table's `parts` for the source pages and data row counts. Check each page break against the PDF. Independent lists can have identical headers and layouts. Use `--tables` alone to keep them separate.
 
 When only reading order differs on table pages, `verify` can recheck the original, unedited output against `pdftotext -layout`. If that still interleaves adjacent tables, the verifier can compare Poppler word positions (`-raw -bbox`) with table boundaries read from the PDF. The words must match the raw extraction. Both checks require consistent numbers, the same characters on each source page and an exact text match in the resulting order.
 

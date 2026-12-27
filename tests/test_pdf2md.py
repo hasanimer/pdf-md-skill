@@ -1313,6 +1313,252 @@ def beside_grid(p, x, y, rows, divider=0):
                 put(p, x + 8 + 80 * j, y + 20 + 30 * i, text)
 
 
+def separate_tables(files, pages=(1, 2)):
+    """Birleşim koşulları yoksa çıktı normal --tables ile birebir aynı kalmalı."""
+    _, original = converted(files, "--tables")
+    _, md = converted(files, "--join-tables")
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert md == original and md.count("153") == md.count("782") == 1, md
+    assert report["counts"]["tables"] == len(pages) and tuple(t["page"] for t in report["tables"]) == pages
+    return md
+
+
+def test_join_tables_changed_header(tmp):
+    """Yalnız bir sütunun adı değişse de yeni başlık korunur."""
+    def page(p, n):
+        header = ("Kalem", "Adet" if n == 1 else "Tutar")
+        beside_grid(p, 60, 700 if n == 1 else 80, [header, ("Kutu", "153" if n == 1 else "782")])
+    md = separate_tables(draw_pdf(tmp, "baslik", 2, page))
+    assert "| Kalem | Adet |" in md and "| Kalem | Tutar |" in md, md
+
+
+def test_join_tables_inner_border(tmp):
+    """Dış çerçeve aynı, yalnız iç sınır üç punto kaymış."""
+    def page(p, n):
+        y, divider = (700, 140) if n == 1 else (80, 143)
+        for x in (60, divider, 220):
+            p.draw_line((x, y), (x, y + 60))
+        for top in (y, y + 30, y + 60):
+            p.draw_line((60, top), (220, top))
+        for x, header, value in [(68, "Kalem", "Kutu"), (divider + 8, "Adet", "153" if n == 1 else "782")]:
+            put(p, x, y + 20, header)
+            put(p, x, y + 50, value)
+    separate_tables(draw_pdf(tmp, "ic-kenar", 2, page))
+
+
+def test_join_tables_intervening_title(tmp):
+    """Devam tablosu gibi görünse de aradaki bölüm başlığı yerinde kalır."""
+    def page(p, n):
+        if n == 2:
+            put(p, 60, 48, "Yeni dönem", size=16)
+        beside_grid(p, 60, 700 if n == 1 else 80, [("Kalem", "Adet"), ("Kutu", "153" if n == 1 else "782")])
+    md = separate_tables(draw_pdf(tmp, "ara-baslik", 2, page))
+    assert md.index("153") < md.index("Yeni dönem") < md.index("782"), md
+
+
+def test_join_tables_blank_page(tmp):
+    """Çıktıda arka arkaya gelen tabloların arasında boş bir PDF sayfası var."""
+    def page(p, n):
+        if n != 2:
+            beside_grid(p, 60, 700 if n == 1 else 80, [("Kalem", "Adet"), ("Kutu", "153" if n == 1 else "782")])
+    separate_tables(draw_pdf(tmp, "bos-sayfa", 3, page), (1, 3))
+
+
+def test_join_tables_away_from_edge(tmp):
+    """Yalnız ilk veya yalnız ikinci tablo sayfa kenarından uzaktaysa birleşmez."""
+    def page(p, n):
+        beside_grid(p, 60, positions[n - 1], [("Kalem", "Adet"), ("Kutu", "153" if n == 1 else "782")])
+    for positions in [(500, 80), (700, 260)]:
+        separate_tables(draw_pdf(tmp, f"uzak-{positions[0]}", 2, page))
+
+
+def test_join_tables_html(tmp):
+    """Birleşik hücreli iki tablo aynı başlığı taşısa da ayrı HTML bloklarında kalır."""
+    def page(p, n):
+        beside_grid(p, 60, 700 if n == 1 else 80, [("Depo", ""), ("Kutu", "153" if n == 1 else "782")], divider=30)
+    md = separate_tables(draw_pdf(tmp, "iki-html", 2, page))
+    assert md.count("<table>") == md.count('<th colspan="2">Depo</th>') == 2, md
+
+
+def test_join_tables_multiple_candidates(tmp):
+    """İlk sayfada birden çok tablo varsa sonuncuya otomatik devam eklenmez."""
+    def page(p, n):
+        if n == 1:
+            beside_grid(p, 60, 120, [("Depo", "Kod"), ("Doğu", "42")])
+        beside_grid(p, 60, 700 if n == 1 else 80, [("Kalem", "Adet"), ("Kutu", "153" if n == 1 else "782")])
+    md = separate_tables(draw_pdf(tmp, "uc-aday", 2, page), (1, 1, 2))
+    assert "| Doğu | 42 |" in md and md.count("| Kalem | Adet |") == 2, md
+
+
+def continued_page(p, n):
+    """Üç sayfada tek tablo. Başlık dışında da yinelenen, boş ve kaçışlı hücreler var."""
+    if n == 1:
+        put(p, 60, 180, "Depo listesi:", size=18, font="hebo")
+    rows = [("Kayıt", "Adet"), ("A|B" if n != 2 else "", f"{n}45"), ("Aynı", "12")]
+    if n == 2:
+        rows += [(f"Kutu {i}", str(300 + i)) for i in range(20)]
+    beside_grid(p, 60 + n - 1, 670 if n == 1 else 60, rows)
+    if n == 3:
+        put(p, 60, 190, "Liste sonu.")
+
+
+def test_join_tables_chain(tmp):
+    """Tek başlık, üç sayfa, aynı sırada bütün veri satırları ve sayfa bazında özgün özetler."""
+    files = draw_pdf(tmp, "zincir", 3, continued_page)
+    _, plain = converted(files, "--tables")
+    path = files[2][:-3] + ".rapor.json"
+    original = json.loads(read(path))["tables"]
+    assert plain.count("| Kayıt | Adet |") == 3 and all("parts" not in t for t in original)
+    out, md = converted(files, "--join-tables")
+    report = json.loads(read(path))
+    assert "s. 1–3" in out and md.count("| Kayıt | Adet |") == md.count("| --- | --- |") == 1, md
+    assert md.count("| Aynı | 12 |") == 3 and md.count(r"| A\|B |") == 2, md
+    assert "|  | 245 |" in md and md.index("145") < md.index("245") < md.index("345") < md.index("Liste sonu.")
+    assert report["counts"]["tables"] == report["counts"]["joined_tables"] == report["block_kinds"].count("t") == 1
+    table, = report["tables"]
+    assert table["parts"] == [dict(t, data_rows=k) for t, k in zip(original, (2, 22, 2))]
+    assert "s. 1–3" in exact(files)
+    _, separate = converted(files, "--tables")
+    assert separate == plain
+
+
+def test_join_tables_markers(tmp):
+    """Sayfa işareti boş ilk hücreyi bozmadan eklenir. Bölümde de aynı yerde kalır."""
+    files = draw_pdf(tmp, "isaret", 3, continued_page)
+    _, md = converted(files, "--join-tables", "--tables", "--page-markers", "--strip-colon", "--split-level", "1")
+    part, = Path(files[1], "bolumler").glob("*.md")
+    for text in (md, read(part)):
+        assert [int(x) for x in re.findall(r"<!-- s\. (\d+) -->", text)] == [1, 2, 3], text
+        assert "| Aynı | 12 |\n| <!-- s. 2 -->  | 245 |" in text, text
+        assert r"| <!-- s. 3 --> A\|B | 345 |" in text and text.count("| --- |") == 1
+    exact(files)
+
+
+def test_join_tables_range(tmp):
+    """Yalnız seçilen sayfaları birleştir. Tek sayfada normal başlık yeterli."""
+    files = draw_pdf(tmp, "aralik", 3, continued_page)
+    _, md = converted(files, "--join-tables", "--start-page", "2", "--page-markers")
+    assert "<!-- s. 1 -->" not in md and "|  | 245 |" in md and "145" not in md
+    assert "s. 2–3" in exact(files)
+    _, md = converted(files, "--join-tables", "--start-page", "2", "--end-page", "2")
+    assert "245" in md and "345" not in md
+    assert json.loads(read(files[2][:-3] + ".rapor.json"))["counts"]["joined_tables"] == 0
+    exact(files)
+
+
+def test_join_tables_two_groups(tmp):
+    """Sayfa numaraları ayıklanır. İkinci tablo yeni bir sayfa aralığı başlatır."""
+    def page(p, n):
+        title = "Mal" if n < 3 else "Ürün"
+        beside_grid(p, 60, 705 if n % 2 else 70, [(title, "Adet"), (f"Kutu {n}", str(n * 40))])
+        put(p, 290, 815, str(n), size=9)
+    files = draw_pdf(tmp, "gruplar", 4, page)
+    _, md = converted(files, "--join-tables", "--page-markers")
+    assert md.count("| --- | --- |") == 2 and md.count("<!-- s.") == 4
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert [[part["page"] for part in t["parts"]] for t in report["tables"]] == [[1, 2], [3, 4]]
+    assert "s. 1–2, 3–4" in exact(files)
+
+
+def test_join_tables_edits(tmp):
+    """Rakam, başlık, hücre sınırı, satır veya sayfa işareti değişirse sonuç başarısız."""
+    files = draw_pdf(tmp, "oynanmis", 3, continued_page)
+    converted(files, "--join-tables", "--page-markers")
+    for pair in [("245", "248"), ("Kayıt", "Birim"), ("| Kutu 1 | 301 |", "| Kutu 13 | 01 |"),
+                 ("| Kutu 3 | 303 |\n", ""), ("<!-- s. 2 --> ", ""), ("<!-- s. 3 -->", "<!-- s. 4 -->")]:
+        out, code = replaced(files, pair)
+        assert code and "BAŞARISIZ" in out and "hücre düzeni" in out and "Traceback" not in out, out
+        if pair[0] == "245":
+            assert "EKSİK [1] 5 FAZLA [1] 8" in out and "olmayan : 1 yer, 1 karakter" in out, out
+
+
+def test_join_tables_bad_report(tmp):
+    """Özgün tabloda yanlış sayfa aralığı, satır sayısı, özet veya sayfa işareti kullanılamaz."""
+    files = draw_pdf(tmp, "rapor", 3, continued_page)
+    converted(files, "--join-tables")
+    path = Path(files[2][:-3] + ".rapor.json")
+    report = json.loads(read(path))
+    table, = report["tables"]
+    a, b, c = table["parts"]
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    assert pdf2md.valid_report(report)
+    for invalid in (None, [], [a], [a, a], [a, c], [a, b, c, dict(c, page=4)], [a, dict(b, data_rows=True)],
+                    [a, dict(b, data_rows=0)], [a, dict(b, data_rows=10**12)], [a, dict(b, sha256="X")],
+                    [dict(a, page=True), b], [a, None], [dict(a, page=2), c]):
+        assert not pdf2md.valid_report(dict(report, tables=[dict(table, parts=invalid)])), invalid
+    for tables in ([table, a], [table, b], [a, table], [a]):
+        assert not pdf2md.valid_report(dict(report, tables=tables, block_kinds="t" * len(tables)))
+    assert not pdf2md.valid_report(dict(report, page_markers=0))
+    assert not pdf2md.valid_report(dict(report, counts=dict(report["counts"], tables=2)))
+    assert not pdf2md.valid_report(dict(report, ocr_pages=[2]))
+    for parts in ([dict(a, data_rows=3), dict(b, data_rows=21), c], [a, dict(b, sha256="0" * 64), c]):
+        path.write_text(json.dumps(dict(report, tables=[dict(table, parts=parts)])), encoding="utf-8")
+        out = run("verify", files[2], files[0], ok=False)
+        assert "BAŞARISIZ" in out and "Traceback" not in out, out
+    path.write_text(json.dumps(dict(report, page_markers=True)), encoding="utf-8")
+    assert "BAŞARISIZ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_join_tables_filters(tmp):
+    """Açıkça korunan başlık her sayfada kalır. Ortadaki tablodan satır atılırsa zincir kesilir."""
+    files = draw_pdf(tmp, "filtre", 3, continued_page)
+    _, md = converted(files, "--join-tables", "--keep", "Kayıt")
+    assert md.count("| Kayıt | Adet |") == 3
+    _, md = converted(files, "--join-tables", "--drop", "Kutu 12")
+    assert md.count("| Kayıt | Adet |") == 2 and "Kutu 12" not in md and "Kutu 13" in md
+    _, md = converted(files, "--join-tables", "--drop", "Kutu 12", "--keep", "Kutu 12")
+    assert md.count("| Kayıt | Adet |") == 1 and "Kutu 12" in md
+    exact(files)
+
+
+def test_join_tables_ambiguous(tmp):
+    """Sayısal ilk satır veya tablonun bittiğini belirten toplam satırı otomatik birleşimi engeller."""
+    def page(p, n):
+        beside_grid(p, 60, 700 if n == 1 else 80, [header, (label if n == 1 else "Çay", "153" if n == 1 else "782")])
+    for i, (header, label) in enumerate([(("12", "34"), "Kutu"), (("2²", "3³"), "Kutu"),
+                                         (("Kalem", "Tutar"), "Toplam"),
+                                         (("Kalem", "Tutar"), "Total")]):
+        separate_tables(draw_pdf(tmp, f"belirsiz{i}", 2, page))
+
+
+def test_join_tables_ocr(tmp):
+    """İki tarama sayfası ayrı kalır. Metinli sayfalarda birleşim OCR bloğunu etkilemez."""
+    def page(p, n):
+        if n <= 3:
+            continued_page(p, n)
+        else:
+            grey(p, p.rect)
+    files = draw_pdf(tmp, "karma", 5, page)
+    text, report = scanned_conversion(files, "--join-tables", "--page-markers")
+    assert report["counts"]["tables"] == 3 and report["counts"]["joined_tables"] == 1
+    assert report["ocr_table_pages"] == [4, 5] and text.count("<!-- OCR s.") == 2
+    assert "yalnız PDF metin katmanı" in exact(files, "KABUL EDİLEBİLİR")
+
+
+def test_join_tables_mixed_page(tmp):
+    """Tarama adayı sayfada ek bir metin tablosu varsa OCR açıkken de kapalıyken de ayrı kalır."""
+    def page(p, n):
+        if n == 1:
+            grey(p, (0, 0, 595, 670))
+        beside_grid(p, 60, 700 if n == 1 else 80, [("Kalem", "Adet"), ("Kutu", str(135 * n))])
+    files = draw_pdf(tmp, "tarama", 2, page)
+    text, report = scanned_conversion(files, "--join-tables", "--page-markers")
+    assert text.count("| Kalem | Adet |") == 2 and report["ocr_table_pages"] == [1]
+    assert report["counts"]["tables"] == 3 and report["counts"]["joined_tables"] == 0
+    exact(files, "KABUL EDİLEBİLİR")
+    _, text = converted(files, "--join-tables")
+    assert text.count("| Kalem | Adet |") == 2
+    assert "yalnız görsel" in exact(files, "KABUL EDİLEBİLİR")
+
+
+def test_join_tables_raw_conflict(tmp):
+    """--join-tables, --tables seçeneğini kendiliğinden açar."""
+    pdf, out, md = draw_pdf(tmp, "ham", 2, continued_page)
+    result = run("convert", pdf, out, "--raw-text", "--join-tables", ok=False)
+    assert "--raw-text" in result and "--join-tables" in result and not os.path.exists(md) and "Traceback" not in result
+
+
 def test_beside_three_tables(tmp):
     """Üç tablo ortak satırlara yazılmış. Boş hücrelerde komşu tablodan değer görünmemeli."""
     def page(p, n):

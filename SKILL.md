@@ -55,13 +55,14 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 |---|---|
 | `--ocr` | Türkçe tarama adaylarını yerel Tesseract ile okumak için. Gerekirse `--ocr-lang eng` veya `--ocr-lang tur+eng` ekle |
 | `--tables` | Alt alta veya yan yana duran çizgili tabloları ve dikdörtgen birleşik hücreleri aktarır. Taramalarda `--ocr` da ekle. Birleşimli tablolar Markdown içinde HTML olarak yazılır |
+| `--join-tables` | Aynı çizgili liste ardışık sayfalarda aynı sütun başlıklarıyla devam ediyorsa kullan. `--tables` kendiliğinden açılır. Sayfa başına tek, seçilebilir metinli ve birleşik hücresiz tablo gerekir. Bağımsız listelerde yalnız `--tables` kullan |
 | `--ocr-check-numbers` | Taranmış tablodaki tutarları, tarihleri ve kodları yeniden okutmak için `--ocr --tables` ile kullan. İlk okumada rakam görülen hücrelere uygulanır |
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
 | `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (sayfanın başladığı yere, paragrafın içinde de olsa `<!-- s. N -->` ekler) |
 | `--dehyphenate` | Belge satır sonunda heceden bölüyorsa (`dava-` / `lının`). Varsayılan tireyi korur, çünkü `tehir-i` gibi gerçek tireler de satır sonuna düşer. Rakamdan sonraki tire (`142/2-h`, `1.250,00-`) bu seçenekle de kalır |
 | `--para-mode space\|margin\|gap` | Paragraflar yanlış birleşiyor ya da bölünüyorsa (5. adım) |
-| `--raw-text` | Kaçış işareti ve `**kalın**` üretmez. `--ocr` ve `--tables` ile kullanılamaz |
+| `--raw-text` | Kaçış işareti ve `**kalın**` üretmez. `--ocr`, `--tables` ve `--join-tables` ile kullanılamaz |
 | `--title "…"` | `probe`da `Başlık: -` ise |
 
 Bu adım iki denetim tuttuğunda biter: "Başlık eşlemi" satırı 1. adımdaki kararlarınla aynı; yer imi varsa, yer imli düzeylerin başlık sayıları toplamı "aralıktaki yer imi" sayısına eşit ya da farkı açıklayabiliyorsun.
@@ -76,6 +77,7 @@ Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar at
 
 - `GÖRSEL KONTROL GEREKLİ` ve çıkış kodu 1, OCR yazısını doğrulayacak bağımsız metin bulunmadığını bildirir. Karma belgede karşılaştırma yalnız PDF'in kendi metnini kapsar. Yeni OCR bloklarında `verify` yalnız bütünlüğü kontrol eder. Özellikle sayıları, isimleri ve tarihleri görüntüden denetle, kontrol edemediklerini belirt.
 - Seçilebilir metinde `tables`, taramalarda `ocr_tables` kayıtlarını denetle. Yan yana tabloların ayrı yazıldığını ve aynı hizadakilerin soldan sağa sıralandığını kontrol et. `--drop` kullandıysan komşu tablonun aynı yükseklikteki satırını da PDF ile karşılaştır. `ocr_table_pages` taramadan tablo çıkarılan sayfaları gösterir. Birleşimli tablolarda boyutları ve `merged_cells` içindeki birleşimleri PDF görüntüsüyle karşılaştır. HTML destekli bir okuyucuda `rowspan` ve `colspan` ile gösterilen hücrelere bak. Birleşik hücrenin konumu sol üst köşesidir. Dikey birleşimde metnin sırası değişebileceğinden `SIRA FARKI` sonucunda satırları PDF ile karşılaştır.
+- `--join-tables` kullandıysan `counts.joined_tables` ile birleştirilen tablo sayısını kontrol et. Her tablonun `parts` listesindeki sayfaları ve başlık hariç satır sayılarını (`data_rows`) PDF ile karşılaştır. Her geçişte ilk ve son veri satırına bak. `--page-markers` işareti devam sayfasının ilk veri hücresindedir. İki ayrı listenin başlığı aynı olabilir. Yanlış birleştirme varsa yalnız `--tables` ile yeniden dönüştür.
 - Önce `ocr_low_confidence_cells` içindeki hücreleri denetle. Birden fazla tablo aktarılmışsa `table` aynı sayfada çıktıdaki sırayı gösterir. Tablo, satır ve sütun 1'den başlar, başlık ilk satırdır. Liste boş olsa da tutarları ve boş hücrelerin yerini denetle.
 - `ocr_number_checks` varsa `different` kayıtlarındaki iki okumayı (`first`, `second`) görüntüyle karşılaştır. Markdown ilk okumayı korur. İkinci okumayı otomatik olarak doğru sayma. `unreadable` ve `skipped` hücrelerini elle denetle. `match` iki okumanın aynı olduğunu gösterir, ikisi de yanılabilir.
 - Tablo sonradan değiştiyse fark oranı sıfır olsa bile hücreleri PDF'ten kontrol et. `TAM EŞLEŞME` de ilk dönüşümde hücrelerin doğru yerleştiğini kanıtlamaz. Düz metne dönen tablo adaylarını `table_fallback_pages` alanında bulabilirsin.

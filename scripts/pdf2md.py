@@ -900,7 +900,15 @@ def ruled_table(page, rows, xs, ys, spans):
     if not any(cells[0]) or not any(any(row) for row in cells[1:]) or sum(map(any, zip(*cells))) < 2:
         return None
     text = html_table(cells, spans) if spans else markdown_table(cells)
-    return text, table_layout(cells, spans) if spans else {}
+    edge = None
+    # Başlık yerine tekrarlanan bir veri satırını kaldırmamak için en az iki yazılı sütun ara.
+    if (page.grids == 1 and not spans and not page.broken and page.hidden <= 0.5 and not page.rotated
+            and sum(any(ch.isalpha() for ch in re.sub(r"</?sup>", "", cell)) for cell in cells[0]) >= 2):
+        total = any(re.fullmatch(r"(?:genel\s+toplam|toplam|grand\s+total|total)\s*:?", cell.strip("* "), re.I)
+                    for cell in cells[-1])
+        edge = {"bounds": (page.width, page.height, *xs), "header_end": ys[1],
+                "top": ys[0] <= 0.15 * page.height, "bottom": ys[-1] >= 0.85 * page.height and not total}
+    return text, table_layout(cells, spans) if spans else {}, edge
 
 
 def table_lines(pages, info, keep_rx, drop_rx):
@@ -908,13 +916,16 @@ def table_lines(pages, info, keep_rx, drop_rx):
     replacements, fallback = {}, []
     for lines, meta in zip(pages, info):
         used = 0
-        for start, end, text, layout in meta.get("tables", ()):
+        for start, end, text, layout, edge in meta.get("tables", ()):
             group = lines[start:end]
             if any(any(rx.search(ln["text"]) for rx in drop_rx) and not any(rx.search(ln["text"]) for rx in keep_rx)
                    for ln in group):
                 continue
             first = standalone(meta["no"], "table", text)
             first["block"]["layout"] = layout
+            if edge and not any(rx.search(ln["text"]) for ln in group if ln["base"] < edge["header_end"]
+                                for rx in keep_rx):
+                first["block"]["edge"] = edge
             replacements[id(group[0])] = first
             for ln in group[1:]:
                 replacements[id(ln)] = None
@@ -922,6 +933,43 @@ def table_lines(pages, info, keep_rx, drop_rx):
         if used < meta.get("grids", 0):
             fallback.append(meta["no"])
     return replacements, fallback
+
+
+def join_table_pages(blocks, markers):
+    """Ardışık sayfalardaki tekil tabloları ilk parçanın başlığı ve sütunlarıyla karşılaştır."""
+    output, start = [], 0
+    while start < len(blocks):
+        first = blocks[start]
+        edge = first.get("edge")
+        stop = start + 1
+        if edge and edge["bottom"]:
+            header = first["text"].partition("\n")[0]
+            while stop < len(blocks):
+                prev, current = blocks[stop - 1], blocks[stop]
+                other = current.get("edge")
+                if (not other or not other["top"] or not prev["edge"]["bottom"]
+                        or current["page"] != prev["page"] + 1
+                        or current["text"].partition("\n")[0] != header
+                        or len(edge["bounds"]) != len(other["bounds"])
+                        or any(abs(x - y) > 2 for x, y in zip(edge["bounds"], other["bounds"]))):
+                    break
+                stop += 1
+        if stop == start + 1:
+            output.append(first)
+        else:
+            rows, parts = [], []
+            for block in blocks[start:stop]:
+                lines = block["text"].split("\n")
+                page = block["page"]
+                parts.append({**block_record(page, block["text"]), "data_rows": len(lines) - 2})
+                if rows:
+                    lines = lines[2:]   # yalnız başlık ve Markdown ayracı yineleniyor
+                    if markers:
+                        lines[0] = f"| <!-- s. {page} --> " + lines[0][2:]
+                rows.extend(lines)
+            output.append({**first, "text": "\n".join(rows), "last": page, "layout": {"parts": parts}})
+        start = stop
+    return output
 
 
 def html_table(cells, spans):
@@ -1355,6 +1403,34 @@ def ocr_layout(report, pages):
     return layout if set(totals) == pages else None
 
 
+def valid_table_parts(report, excluded, ocr_count):
+    """Birleştirilmiş her tablo, yalnız kendisine ait ardışık sayfaları kapsar."""
+    previous = end = joined = 0
+    for record in report.get("tables", []):
+        page = record["page"]
+        if page < previous or page <= end:
+            return False
+        if "parts" in record:
+            parts = record["parts"]
+            if (page == previous or "merged_cells" in record or not isinstance(parts, list) or len(parts) < 2
+                    or page + len(parts) - 1 > report["last_page"]):
+                return False
+            for number, part in enumerate(parts, page):
+                if (not isinstance(part, dict) or type(part.get("page")) is not int or part["page"] != number
+                        or number in excluded or not valid_digest(part.get("sha256"))
+                        or type(part.get("data_rows")) is not int or not 1 <= part["data_rows"] < 5000):
+                    return False
+            joined += 1
+            end = page + len(parts) - 1
+        previous = page
+    counts = report.get("counts", {})
+    if (not isinstance(counts, dict) or type(counts.get("joined_tables", 0)) is not int
+            or counts.get("joined_tables", 0) != joined):
+        return False
+    return not joined or (type(report.get("page_markers")) is bool and type(counts.get("tables")) is int
+                          and counts["tables"] == len(report["tables"]) + ocr_count)
+
+
 def valid_report(report):
     """Doğrulama ve eski çıktıları temizleme kararlarında kullanılan alanları denetle."""
     if not isinstance(report, dict) or not valid_digest(report.get("pdf_sha256")):
@@ -1393,6 +1469,9 @@ def valid_report(report):
     table_pages = set(scanned_tables)
     layout = ocr_layout(report, table_pages)
     if layout is None:
+        return False
+    excluded = set(recognized).union(report["image_only_pages"], report["ocr_pages"], report["broken_pages"])
+    if not valid_table_parts(report, excluded, len(layout)):
         return False
     for key in ("ocr_low_confidence_cells", "ocr_number_checks"):
         cells = report.get(key, [])
@@ -1702,6 +1781,12 @@ def prepare(args, doc):
         if ln.get("in_grid") or id(ln) not in furn:
             own[ln["page"]] += len(ln["text"])
     scanned, blank = image_only(doc, info, own)
+    if scanned and tables:
+        # Kısa bir metin tablosu, sayfanın kalanındaki taramadan bağımsız olabilir.
+        mixed = set(scanned)
+        for ln in kept:
+            if ln["page"] in mixed and "block" in ln:
+                ln["block"].pop("edge", None)
     if getattr(args, "ocr", False):
         scanned, kept = add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback)
     return {"npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
@@ -1850,6 +1935,11 @@ def warn_table_cells(report):
             examples = ", ".join(map(location, cells[:5]))
             print(f"UYARI        : {len(cells)} hücrede {message} ({examples}). Ayrıntılar raporda {field} alanında.")
 
+    joined = [t["parts"] for t in report.get("tables", []) if "parts" in t]
+    if joined:
+        ranges = ", ".join(f"{parts[0]['page']}–{parts[-1]['page']}" for parts in joined[:10])
+        print(f"Devam eden   : {len(joined)} tablo (s. {ranges}{', …' if len(joined) > 10 else ''}). "
+              "Sayfa geçişlerindeki satırları ve tekrarlanan başlıkları PDF'ten denetle.")
     merged = sum(len(t.get("merged_cells", [])) for k in ("tables", "ocr_tables") for t in report.get(k, []))
     if merged:
         print(f"Birleşik     : {merged} birleşik hücre HTML tablosunda. Sınırlarını PDF görüntüsünden denetle.")
@@ -1868,12 +1958,14 @@ def warn_table_cells(report):
 
 
 def cmd_convert(args):
+    if args.join_tables:
+        args.tables = True
     if args.ocr_lang is not None and not args.ocr:
         die("--ocr-lang için --ocr seçeneğini de ver.")
     if args.ocr_check_numbers and not (args.ocr and args.tables):
         die("--ocr-check-numbers için --ocr ve --tables seçeneklerini birlikte ver.")
     if args.raw_text and (args.ocr or args.tables):
-        die("--raw-text ile --ocr veya --tables birlikte kullanılamaz.")
+        die("--raw-text ile --ocr, --tables veya --join-tables birlikte kullanılamaz.")
     stamp = pdf_stamp(args.pdf)
     with open_pdf(args.pdf) as doc:
         st = prepare(args, doc)
@@ -1884,6 +1976,8 @@ def cmd_convert(args):
     opts = {"raw": args.raw_text, "strip_colon": args.strip_colon, "dehyphenate": args.dehyphenate,
             "page_markers": args.page_markers, "given": st["given"]}
     blocks = build_blocks(st["lines"], st["hmap"], st["body"], geo, mode, opts)
+    if args.join_tables:
+        blocks = join_table_pages(blocks, args.page_markers)
     if not blocks and st["broken"]:
         die(f"metin bulunamadı: s. {page_list(st['broken'])} bozuk, okunamadı; belgenin sağlam bir kopyasını bul")
     if not blocks:
@@ -1933,6 +2027,9 @@ def cmd_convert(args):
         # Her OCR bloğu önce bir paragraf sayıldı. Boş satırla ayrılan parçalardan tabloları düş.
         report["counts"]["paragraphs"] += sum(b["text"].count("\n\n") for b in table_blocks) - len(scanned_tables)
         report.update(tables=tables, table_fallback_pages=st["table_fallback"])
+        if args.join_tables:
+            report["counts"]["joined_tables"] = sum("parts" in table for table in tables)
+            report["page_markers"] = args.page_markers
         if args.ocr:
             report["ocr_tables"] = scanned_tables
             report["ocr_table_pages"] = [b["page"] for b in table_blocks]
@@ -2282,7 +2379,31 @@ def flatten_html_table(text, record):
     return escape_md(html.unescape(plain))
 
 
-def flatten_tables(md, records):
+def restore_table_parts(rows, parts, markers):
+    """Karşılaştırma için başlığı sayfa başlarına geri koy. Rapor metin kaynağı değildir."""
+    if sum(part["data_rows"] for part in parts) != len(rows) - 2:
+        return [rows[0], *rows[2:]], True
+    restored, start, matches = [], 2, 0
+    for part in parts:
+        end = start + part["data_rows"]
+        body = rows[start:end]
+        if start > 2 and markers:
+            prefix = f"| <!-- s. {part['page']} --> "
+            if not body[0].startswith(prefix):
+                return [rows[0], *rows[2:]], True
+            body[0] = "| " + body[0][len(prefix):]
+        text = "\n".join([*rows[:2], *body])
+        matches += block_record(part["page"], text)["sha256"] == part["sha256"]
+        restored.append(rows[0])
+        restored.extend(body)
+        start = end
+    # Tek hücre düzenlendiyse diğer parçalar başlığı hâlâ doğrular. Fark listesine hayalî başlık kaybı ekleme.
+    if not matches:
+        return [rows[0], *rows[2:]], True
+    return restored, matches != len(parts)
+
+
+def flatten_tables(md, records, markers=False):
     """Özeti özgün bloktan al, yalnız karşılaştırma kopyasından tablo işaretlerini çıkar."""
     if not records:
         return md, False
@@ -2309,7 +2430,11 @@ def flatten_tables(md, records):
             else:
                 parts[i] = plain
             continue
-        del rows[1]
+        if "parts" in record:
+            rows, mismatch = restore_table_parts(rows, record["parts"], markers)
+            changed |= mismatch
+        else:
+            del rows[1]
 
         def unpipe(m):
             if m[0] == r"\|":
@@ -2354,16 +2479,18 @@ def cmd_verify(args):
     recognized = report.get("ocr_blocks", [])
     original_tables = report.get("tables") and report.get("md_sha256") == output_sha256(md)
     md = without_ocr(md, recognized, report.get("page_markers", False))
-    md, table_changed = flatten_tables(md, report.get("tables", []))
+    tables = report.get("tables", [])
+    md, table_changed = flatten_tables(md, tables, report.get("page_markers", False))
     plain = md_plain(restore_colons(md, report.get("colons", {})), report.get("raw_text", False), foreign, report.get("block_kinds", ""))
     b = clean(plain, ignore)
     orders, engine = reference_pages(args.pdf, first, last)
     r = compare(orders, by_page, b, ignore, report.get("dehyphenate", False), foreign)
     gone, new = changed_numbers(r["moved"], orders[0], by_page, plain)
+    table_pages = [part for t in tables for part in t.get("parts", [t])]
     if (engine and original_tables and not table_changed and not gone and not new
             and r["moved"] and not r["diffs"] and not r["unfound"]
-            and {m["page"] for m in r["moved"]} <= {t["page"] for t in report["tables"]}):
-        layout = table_order_match(args.pdf, orders[0], by_page, b, ignore, r, report["tables"])
+            and {m["page"] for m in r["moved"]} <= {t["page"] for t in table_pages}):
+        layout = table_order_match(args.pdf, orders[0], by_page, b, ignore, r, table_pages)
         if layout is not None:
             r, engine = layout
     if pdf_stamp(args.pdf) != stamp:
@@ -2508,6 +2635,8 @@ def main():
     c.add_argument("--ocr-lang", help="--ocr dili (varsayılan tur, ör. tur+eng)")
     c.add_argument("--tables", action="store_true", help="çizgili tabloları ve dikdörtgen birleşik hücreleri aktar, "
                    "taranmış sayfalar için --ocr da ekle")
+    c.add_argument("--join-tables", action="store_true",
+                   help="--tables seçeneğini aç ve ardışık sayfalarda aynı başlıkla devam eden basit metin tablolarını birleştir")
     c.add_argument("--ocr-check-numbers", action="store_true",
                    help="--ocr --tables ile taranmış tablolarda rakam içeren hücreleri yeniden oku ve farkları bildir")
     c.add_argument("--title", help="ön maddeye yazılacak başlık")
