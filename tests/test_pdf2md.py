@@ -1523,7 +1523,7 @@ def test_join_tables_ambiguous(tmp):
 
 
 def test_join_tables_ocr(tmp):
-    """İki tarama sayfası ayrı kalır. Metinli sayfalarda birleşim OCR bloğunu etkilemez."""
+    """Ek metin içeren taramalar ayrı kalır. Metinli sayfalarda birleşim OCR bloğunu etkilemez."""
     def page(p, n):
         if n <= 3:
             continued_page(p, n)
@@ -2228,13 +2228,21 @@ def test_scanned_table_uncertainty(tmp):
         assert result.lines == ["Özet", "Gider 35,00", "ONAY"]
 
 
-def scanned_conversion(files, *opts, tsv=None, pixels=None, readings=(), width=400):
+def scanned_conversion(files, *opts, tsv=None, pixels=None, readings=(), width=400, scans=None):
     sys.path.insert(0, os.path.dirname(SCRIPT))
     import pdf2md, yerel_ocr
-    argv = [SCRIPT, "convert", *files[:2], "--ocr", "--tables", *opts]
+    argv = [SCRIPT, "convert", *files[:2], "--ocr", *opts]
+    if "--join-tables" not in opts:
+        argv.append("--tables")
     answers = iter(readings)
+    pages = iter(scans) if scans is not None else None
     pixels = bytes(pixels or scanned_grid())
-    height = len(pixels) // width
+
+    def render(page):
+        nonlocal pixels, tsv
+        if pages is not None:
+            pixels, tsv = next(pages)
+        return 150, width, len(pixels) // width, pixels
 
     def recognize(command, label, image=None, *, timeout=None):
         if image is None:
@@ -2246,16 +2254,247 @@ def scanned_conversion(files, *opts, tsv=None, pixels=None, readings=(), width=4
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        assert image.startswith(f"P5\n{width} {height}\n255\n".encode())
+        assert image.startswith(f"P5\n{width} {len(pixels) // width}\n255\n".encode())
         if "tessedit_create_tsv=1" in command:
             return tsv or scanned_words()
         return "Özet\nGider 35,00\nONAY\n"
 
     with patch.object(sys, "argv", argv), patch.object(yerel_ocr.shutil, "which", return_value="tesseract"), \
-            patch.object(yerel_ocr, "_render", return_value=(150, width, height, pixels)), \
+            patch.object(yerel_ocr, "_render", render), \
             patch.object(yerel_ocr, "_run", recognize):
         pdf2md.main()
     return read(files[2]), json.loads(read(files[2][:-3] + ".rapor.json"))
+
+
+def continued_scan(n, *, top=20, divider=0, span=None, note=False):
+    """150 dpi. Normalde hem üst hem alt %15'e ulaşan tek tablo. Yalnız gövdede güven düşük."""
+    pixels = bytearray(b"\xff" * (400 * 220))
+    xs = [40, 140 + divider, 240, 340]
+    covered = {"header": 1, "body": 2}.get(span)
+    for i in range(4):
+        y = top + 60 * i
+        left = xs[1] if i == covered else xs[0]
+        pixels[y * 400 + left:y * 400 + 341] = bytes(341 - left)
+    for x in xs:
+        start = top + 60 if span == "wide" and x == xs[1] else top
+        pixels[start * 400 + x:(top + 181) * 400 + x:400] = bytes(top + 181 - start)
+    words = [scanned_words().splitlines()[0]]
+    rows = [("Ad", "Kod", "Tutar"), ("İşlem", "A|B<&", str(n * 100 + 12)), ("Gider", "", "35")]
+    for i, row in enumerate(rows):
+        for j, text in enumerate(row):
+            if not text or (j == 0 and i == covered):
+                continue
+            confidence = 72 if (i, j) == (1, 2) else 96
+            x, y = xs[j] + 10, top + i * 60 + 15
+            words.append(f"5\t1\t1\t1\t{i + 1}\t{j + 1}\t{x}\t{y}\t35\t10\t{confidence}\t{text}")
+    if note:
+        words.append("5\t1\t2\t1\t1\t1\t50\t206\t35\t10\t96\tONAY")
+    return bytes(pixels), "\n".join(words)
+
+
+def test_join_scans_chain(tmp):
+    """Üç sayfa bir tablo. Sayı ve güven kayıtlarında hücrelerin kaynak sayfası ve satırı korunur."""
+    files = draw_pdf(tmp, "tarama-zincir", 3, lambda p, n: grey(p, p.rect))
+    scans = [continued_scan(n) for n in (1, 2, 3)]
+    header = "| Ad | Kod | Tutar |"
+    plain, before = scanned_conversion(files, scans=scans)
+    assert plain.count(header) == plain.count("<!-- OCR s.") == 3
+    text, report = scanned_conversion(files, "--join-tables", "--ocr-check-numbers", scans=scans,
+                                      readings=["112", "35", "217", "35", "312", "35"])
+    assert "<!-- OCR s. 1–3 -->\n" + header in text and text.count(header) == text.count("<!-- /OCR -->") == 1
+    assert text.count(r"| İşlem | A\|B\<& |") == text.count("| Gider |  | 35 |") == 3, text
+    assert text.index("112") < text.index("212") < text.index("312") and "217" not in text
+    assert report["counts"]["tables"] == report["counts"]["joined_tables"] == 1
+    assert report["counts"]["paragraphs"] == 0 and report["block_kinds"] == "o"
+    assert report["ocr_tables"] == before["ocr_tables"] and report["ocr_table_pages"] == [1, 2, 3]
+    block, = report["ocr_blocks"]
+    assert [(p["page"], p["data_rows"]) for p in block["parts"]] == [(1, 2), (2, 2), (3, 2)]
+    assert report["ocr_low_confidence_cells"] == [{"page": n, "row": 2, "column": 3} for n in (1, 2, 3)]
+    checks = report["ocr_number_checks"]
+    assert [(c["page"], c["row"]) for c in checks] == [(n, r) for n in (1, 2, 3) for r in (2, 3)]
+    assert checks[2] == dict(page=2, row=2, column=3, status="different", first="212", second="217")
+    out = run("verify", files[2], files[0], ok=False)
+    assert "GÖRSEL KONTROL GEREKLİ" in out and "s. 2 satır 2 sütun 3" in out, out
+    assert scanned_conversion(files, scans=scans)[0] == plain
+
+
+def test_join_scans_range(tmp):
+    files = draw_pdf(tmp, "tarama-aralik", 4, lambda p, n: grey(p, p.rect))
+    text, report = scanned_conversion(files, "--join-tables", "--page-markers", "--split-level", "1",
+                                      "--start-page", "2", "--end-page", "3", scans=[continued_scan(2), continued_scan(3)])
+    assert report["ocr_table_pages"] == [2, 3] and report["ocr_blocks"][0]["page"] == 2
+    section, = Path(files[1], "bolumler").glob("*.md")
+    for md in (text, read(section)):
+        assert "<!-- s. 2 -->\n\n<!-- OCR s. 2–3 -->" in md and md.count("<!-- s. 3 -->") == 1
+        assert "| <!-- s. 3 --> İşlem |" in md and md.count("| --- | --- | --- |") == 1
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_join_scans_html(tmp):
+    """Herhangi bir parçada birleşim varsa tüm tablo HTML olur. Kaynak ve çıktı konumları ayrıdır."""
+    files = draw_pdf(tmp, "tarama-html", 2, lambda p, n: grey(p, p.rect))
+    for merged in ((1,), (2,), (1, 2)):
+        scans = [continued_scan(n, span="body" if n in merged else None) for n in (1, 2)]
+        text, report = scanned_conversion(files, "--join-tables", "--page-markers", scans=scans)
+        assert text.count("<table>") == text.count("</table>") == text.count("<th>Ad</th>") == 1
+        assert text.count("A|B&lt;&amp;") == 2 and text.count('rowspan="2"') == len(merged)
+        tag = '<td rowspan="2">' if 2 in merged else "<td>"
+        assert tag + "<!-- s. 2 --> İşlem" in text
+        block, = report["ocr_blocks"]
+        assert block["rows"] == 5 and block["columns"] == 3
+        assert [s["row"] for s in block["merged_cells"]] == [2 * n for n in merged]
+        assert [s["row"] for t in report["ocr_tables"] for s in t["merged_cells"]] == [2] * len(merged)
+        assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_join_scans_wide_header(tmp):
+    """İki sayfada da yatay birleşen başlık çıktıdaki tek satırda, kaynaklarda birer kez bulunur."""
+    files = draw_pdf(tmp, "tarama-yatay", 2, lambda p, n: grey(p, p.rect))
+    scans = [continued_scan(n, span="wide") for n in (1, 2)]
+    text, report = scanned_conversion(files, "--join-tables", scans=scans)
+    assert text.count('<th colspan="2">Ad Kod</th><th>Tutar</th>') == 1 and text.count("<tr>") == 5
+    block, = report["ocr_blocks"]
+    assert block["merged_cells"] == [dict(row=1, column=1, rowspan=1, colspan=2)]
+    assert all(t["merged_cells"] == block["merged_cells"] for t in report["ocr_tables"])
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_join_scans_geometry(tmp):
+    """150 dpi'de dört piksel 1,92 punto, beş piksel 2,4 puntodur. Yalnız iç çizgi kayıyor."""
+    files = draw_pdf(tmp, "tarama-geometri", 2, lambda p, n: grey(p, p.rect))
+    for first, second, joined in [(20, 20, True), (1, 20, False), (20, 38, False)]:
+        scans = [continued_scan(1, top=first), continued_scan(2, top=second, divider=4)]
+        text, report = scanned_conversion(files, "--join-tables", scans=scans)
+        assert report["counts"]["tables"] == text.count("| Ad |") == (1 if joined else 2), text
+    scans = [continued_scan(1), continued_scan(2, divider=5)]
+    text, report = scanned_conversion(files, "--join-tables", scans=scans)
+    assert report["counts"]["joined_tables"] == 0 and text.count("| Ad |") == 2
+
+
+def test_join_scans_boundaries(tmp):
+    """Başlık, güven veya aradaki metin belirsizse iki sayfanın özgün çıktısı birebir korunur."""
+    files = draw_pdf(tmp, "tarama-kosul", 2, lambda p, n: grey(p, p.rect))
+    first = continued_scan(1)
+    pixels, tsv = first
+    second = continued_scan(2)
+    uncertain = (pixels, tsv.replace("\t96\tKod", "\t72\tKod"))
+    numeric = (pixels, tsv.replace("Kod", "321").replace("Tutar", "456"))
+    for scans in [[first, (pixels, tsv.replace("Tutar", "Adet"))], [uncertain, second], [second, uncertain],
+                  [numeric] * 2, [(pixels, tsv.replace("Gider", "Toplam")), second],
+                  [continued_scan(1, note=True), second], [continued_scan(1, span="header")] * 2]:
+        before, _ = scanned_conversion(files, scans=scans)
+        text, report = scanned_conversion(files, "--join-tables", scans=scans)
+        assert text == before and report["counts"]["tables"] == 2 and report["counts"]["joined_tables"] == 0
+
+
+def test_join_scans_header_check(tmp):
+    """Sayısal başlığı ikinci okumada doğrulanamayan taramanın başlığını silme."""
+    files = draw_pdf(tmp, "tarama-cift", 2, lambda p, n: grey(p, p.rect))
+    scans = [(pixels, tsv.replace("Kod", "Kod7")) for pixels, tsv in (continued_scan(1), continued_scan(2))]
+    for second, status in [("Kod7", "match"), ("Kod1", "different"), ("", "unreadable")]:
+        # Düşük güvenli gövde hücresi her sayfada başlık hücresinden önce okunur.
+        text, report = scanned_conversion(files, "--join-tables", "--ocr-check-numbers", scans=scans,
+                                          readings=["112", "Kod7", "35", "212", second, "35"])
+        assert report["counts"]["tables"] == text.count("Kod7") == (1 if status == "match" else 2)
+        assert report["ocr_number_checks"][3]["status"] == status
+
+
+def test_join_scans_filters(tmp):
+    files = draw_pdf(tmp, "tarama-filtre", 2, lambda p, n: grey(p, p.rect))
+    scans = [continued_scan(1), continued_scan(2)]
+    text, report = scanned_conversion(files, "--join-tables", "--keep", "Kod", scans=scans)
+    assert text.count("| Ad |") == 2 and report["counts"]["joined_tables"] == 0
+    text, report = scanned_conversion(files, "--join-tables", "--drop", "212", "--keep", "212", scans=scans)
+    assert text.count("| Ad |") == 1 and "212" in text and report["counts"]["joined_tables"] == 1
+    text, report = scanned_conversion(files, "--join-tables", "--drop", "212", scans=scans)
+    assert "212" not in text and "112" in text and "35" in text
+    assert report["ocr_table_pages"] == [1] and report["table_fallback_pages"] == [2]
+    assert report["counts"]["joined_tables"] == 0 and report["counts"]["tables"] == 1
+
+
+def test_join_scans_limit(tmp):
+    """Tam sınırda iki sayfa sığar. Sonraki iki sayfa yeni bir grup oluşturur."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    files = draw_pdf(tmp, "tarama-sinir", 4, lambda p, n: grey(p, p.rect))
+    with patch.object(pdf2md, "MAX_TABLE_CELLS", 15):
+        scans = [continued_scan(n, span="body") for n in range(1, 5)]
+        text, report = scanned_conversion(files, "--join-tables", "--page-markers", scans=scans)
+        assert pdf2md.valid_report(report)
+    assert text.count("<table>") == report["counts"]["tables"] == report["counts"]["joined_tables"] == 2
+    assert "<!-- OCR s. 1–2 -->" in text and "<!-- s. 3 -->\n\n<!-- OCR s. 3–4 -->" in text
+    assert [b["rows"] for b in report["ocr_blocks"]] == [5, 5]
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_join_scans_multiple_tables(tmp):
+    """Bir sayfada birden çok tablo varsa yalnız tekil tablolardan oluşan devamı birleştir."""
+    files = draw_pdf(tmp, "tarama-coklu", 3, lambda p, n: grey(p, p.rect))
+    pair = two_scans()
+    scans = [(pair["pixels"], pair["tsv"]), continued_scan(2), continued_scan(3)]
+    text, report = scanned_conversion(files, "--join-tables", "--page-markers", scans=scans)
+    assert report["counts"]["tables"] == 3 and report["counts"]["joined_tables"] == 1
+    assert report["counts"]["paragraphs"] == 3 and report["ocr_table_pages"] == [1, 2, 3]
+    assert text.count("| --- | --- | --- |") == 3 and "<!-- OCR s. 2–3 -->" in text
+    assert [(t["page"], t["table"]) for t in report["ocr_tables"]] == [(1, 1), (1, 2), (2, 1), (3, 1)]
+    assert "GÖRSEL KONTROL GEREKLİ" in run("verify", files[2], files[0], ok=False)
+
+
+def test_join_scans_break(tmp):
+    """Boş sayfa üzerinden atlama. Metin katmanlı bir damga da taramanın parçası olmasın."""
+    def page(p, n):
+        if n != 2:
+            grey(p, p.rect)
+        if n == 5:
+            put(p, 60, 810, "İmzalandı")
+    files = draw_pdf(tmp, "tarama-ara", 5, page)
+    pages = [1, 3, 4, 5]
+    text, report = scanned_conversion(files, "--join-tables", "--page-markers", scans=[continued_scan(n) for n in pages])
+    assert report["ocr_table_pages"] == pages and [b["page"] for b in report["ocr_blocks"]] == [1, 3, 5]
+    assert report["counts"]["tables"] == 3 and report["counts"]["joined_tables"] == 1
+    assert "<!-- OCR s. 3–4 -->" in text and text.count("İmzalandı") == 1
+    exact(files, "KABUL EDİLEBİLİR")
+
+
+def test_join_scans_mixed(tmp):
+    """Aynı belgede metin ve görüntü tabloları kendi aralarında birleşir. OCR bloğu doğrulamadan ayrılır."""
+    files = draw_pdf(tmp, "tarama-karma", 5, lambda p, n: continued_page(p, n) if n <= 3 else grey(p, p.rect))
+    text, report = scanned_conversion(files, "--join-tables", "--page-markers", scans=[continued_scan(4), continued_scan(5)])
+    assert report["counts"]["tables"] == report["counts"]["joined_tables"] == 2
+    assert text.count("| Kayıt | Adet |") == text.count("<!-- OCR s. 4–5 -->") == 1
+    assert report["ocr_table_pages"] == [4, 5] and len(report["tables"]) == 1
+    assert "yalnız PDF metin katmanı" in exact(files, "KABUL EDİLEBİLİR")
+
+
+def test_join_scans_edits(tmp):
+    files = draw_pdf(tmp, "tarama-fark", 2, lambda p, n: grey(p, p.rect))
+    scanned_conversion(files, "--join-tables", "--page-markers", scans=[continued_scan(1), continued_scan(2, span="body")])
+    for pair in [("<!-- OCR s. 1–2 -->", "<!-- OCR s. 1 -->"), ("<!-- s. 2 -->", ""),
+                 ("<!-- s. 2 -->", "<!-- s. 3 -->"), ("212", "219"), ('rowspan="2"', 'rowspan="1"')]:
+        out, code = replaced(files, pair)
+        assert code == 1 and "OCR metni" in out and "GÖRSEL KONTROL GEREKLİ" not in out, out
+
+
+def test_join_scans_report(tmp):
+    """Parçalar, kaynak sayfalardaki hücrelerle ve çıktıdaki tablonun boyutlarıyla uyuşmalı."""
+    files = draw_pdf(tmp, "tarama-rapor", 2, lambda p, n: grey(p, p.rect))
+    _, report = scanned_conversion(files, "--join-tables", scans=[continued_scan(1), continued_scan(2, span="body")])
+    path = Path(files[2][:-3] + ".rapor.json")
+    block, = report["ocr_blocks"]
+    a, b = block["parts"]
+    first, second = report["ocr_tables"]
+    changes = [dict(ocr_blocks=[dict(block, **bad)]) for bad in [
+        dict(parts=[a, a]), dict(parts=[a, dict(b, page=3)]), dict(parts=[a, dict(b, data_rows=1)]),
+        dict(rows=6), dict(merged_cells=[dict(block["merged_cells"][0], row=3)])]]
+    changes += [dict(ocr_table_pages=[1]), dict(ocr_tables=[first, dict(second, columns=4)]),
+                dict(ocr_tables=[first, dict(second, merged_cells=[])]), dict(counts=dict(report["counts"], tables=2))]
+    for change in changes:
+        path.write_text(json.dumps(dict(report, **change)), encoding="utf-8")
+        assert "rapor bozuk" in run("verify", files[2], files[0], ok=False), change
+    bad = dict(block, parts=[a, dict(b, sha256="0" * 64)])
+    path.write_text(json.dumps(dict(report, ocr_blocks=[bad])), encoding="utf-8")
+    out = run("verify", files[2], files[0], ok=False)
+    assert "GÖRSEL KONTROL GEREKLİ" not in out and "Traceback" not in out, out
 
 
 def test_scanned_table_mixed(tmp):
@@ -2488,9 +2727,9 @@ def test_scanned_table_report(tmp):
 def test_ocr_numbers_opt_in(tmp):
     """Ek okuma yalnız istenen taranmış tablolarda yapılır. Eski rapor geçerli kalır."""
     files = draw_pdf(tmp, "secim", 1, lambda p, n: grey(p, p.rect))
-    for opts in [[], ["--ocr"], ["--tables"]]:
+    for opts in [[], ["--ocr"], ["--tables"], ["--join-tables"]]:
         out = run("convert", *files[:2], "--ocr-check-numbers", *opts, ok=False)
-        assert "--ocr-check-numbers" in out and "--tables" in out and "Traceback" not in out, out
+        assert all(flag in out for flag in ("--ocr-check-numbers", "--tables", "--join-tables")) and "Traceback" not in out, out
         assert not Path(files[2]).exists()
     text, report = scanned_conversion(files)
     assert "ocr_number_checks" not in report

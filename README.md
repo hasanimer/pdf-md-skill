@@ -97,7 +97,7 @@ Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1
 | Taranmış veya kısmen taranmış PDF | `convert --ocr` ile deneyin. Özellikle tarihleri ve tutarları sayfa görüntüsünden kontrol edin |
 | OCR'dan geçmiş tarama (sayfa resimdir ama metni seçilebilir) | `probe` `UYGUN DEĞİL` der. Yine de dönüştürebilirsiniz, ama doğrulama OCR'ın harfleri doğru okuyup okumadığını göremez; birkaç sayfayı görüntüyle karşılaştırın |
 | Metin katmanlı, çizgili tablolar | `convert --tables` ile normal ve birleşik hücreleri aktarın. OCR gerekmez |
-| Taranmış, çizgili tablolar | `convert --ocr --tables` ile aynı sayfadaki birden çok tabloyu ve dikdörtgen birleşik hücreleri aktarın |
+| Taranmış, çizgili tablolar | `convert --ocr --tables` ile aynı sayfadaki tabloları ayrı aktarın. Tek bir liste birkaç sayfaya yayılıyorsa `--ocr --join-tables` kullanın |
 | Çizgisiz tablolar veya çok sütunlu PDF | Metin sırasını ve hücreleri elle kontrol edin. [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) da denenebilir |
 | Parolayla açılan PDF | Açılmaz; parolasız kopya gerekir |
 
@@ -171,8 +171,8 @@ Sık gereken seçenekler:
 | `--ocr` | Tarama olarak algılanan sayfaları Türkçe okur |
 | `--ocr-lang tur+eng` | `--ocr` ile Türkçe ve İngilizceyi birlikte kullanır. İki dil paketi de kurulu olmalı |
 | `--tables` | Çizgili tabloları ve dikdörtgen birleşik hücreleri aktarır. Taranmış sayfalar için `--ocr` da ekleyin |
-| `--join-tables` | `--tables` seçeneğini açar. Ardışık sayfalarda aynı başlıkla devam eden metin tablolarını birleştirir ve birleşik hücreleri korur |
-| `--ocr-check-numbers` | `--ocr --tables` ile taranmış tablolarda rakam içeren hücreleri ayrı ayrı yeniden okur ve farkları raporlar |
+| `--join-tables` | `--tables` seçeneğini açar. Ardışık sayfalarda aynı başlıkla devam eden tabloları birleştirir ve birleşik hücreleri korur. Taramalar için `--ocr` ekleyin |
+| `--ocr-check-numbers` | `--ocr --tables` veya `--ocr --join-tables` ile rakam içeren hücreleri yeniden okur ve farkları raporlar |
 | `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
 | `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
 | `--headings "16b=1,13b=2,22b=0"` | Yanlış seçilen başlık düzeyini düzeltir: 16 punto kalın 1. düzey, 13 punto kalın 2. düzey, 22 punto kalın başlık değil |
@@ -196,7 +196,7 @@ uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 
 **Taramalar.** `--ocr` yalnız seçilen aralıktaki tarama adaylarını okur. Normal metni ve mevcut OCR katmanını korur. Tek tük görünmez harf içeren taramaları yeniden okuyabilir. Yeni metni `<!-- OCR s. 2 -->` ve `<!-- /OCR -->` arasında satır satır yazar. Sayfadaki damga gibi kısa metinleri de korur. Birebir aynı satırı iki kez yazmaz, farklı okunan bir damga tekrarlanabilir. Boş sonuçları sayfa numarasıyla bildirir. Tesseract veya dil paketi eksikse ya da sayfanın ilk okuması hata verirse çıktı yazmaz.
 
-`verify` rapordaki sayfa ve içerik özetiyle OCR bloklarının değişip değişmediğini kontrol eder. Harflerin doğru tanındığını bu şekilde doğrulayamaz. Karma belgede yalnız PDF'in kendi metin katmanını karşılaştırır ve OCR kullanılan çıktıya `TAM EŞLEŞME` vermez. Karşılaştırılabilir metin kalmadıysa `GÖRSEL KONTROL GEREKLİ` yazar ve 1 koduyla çıkar. Rapordaki `ocr_pages` mevcut görünmez katmanı, `ocr_blocks` yeni okunan sayfaları belirtir.
+`verify` rapordaki sayfa ve içerik özetiyle OCR bloklarının değişip değişmediğini kontrol eder. Harflerin doğru tanındığını bu şekilde doğrulayamaz. Karma belgede yalnız PDF'in kendi metin katmanını karşılaştırır ve OCR kullanılan çıktıya `TAM EŞLEŞME` vermez. Karşılaştırılabilir metin kalmadıysa `GÖRSEL KONTROL GEREKLİ` yazar ve 1 koduyla çıkar. Rapordaki `ocr_pages` mevcut görünmez katmanı, `ocr_blocks` ise dönüştürme sırasında okunan OCR bloklarını belirtir. Bir blok birden fazla sayfayı kapsayabilir.
 
 **Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan çizgili tabloları işler. İlk satırı başlık yapar, boş hücreleri korur ve bir hücrenin içindeki satırları boşlukla birleştirir. Normal Markdown tablolarında hücre içindeki `|` işaretini `\|` olarak yazar. Birleşik hücre içeren tablo için HTML kullanır.
 
@@ -218,10 +218,10 @@ uv run scripts/pdf2md.py convert belge.pdf belge-md --join-tables --page-markers
 uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 ```
 
-Birleştirme yalnız seçtiğiniz aralıktaki ardışık sayfalarda uygulanır. Her sayfada tek bir çizgili tablo bulunmalı ve metin seçilebilir olmalıdır. Taranmış tablolar ayrı kalır.
+Birleştirme yalnız seçtiğiniz aralıktaki ardışık sayfalarda uygulanır. Her sayfada tek bir çizgili tablo bulunmalıdır. Seçilebilir metin ile taramadan okunan hücreler aynı tabloda birleştirilmez.
 
 - İlk tablo sayfanın alt %15'inde bitmeli, sonraki tablo sayfanın üst %15'inde başlamalıdır. Arada bir bölüm başlığı veya başka metin kalırsa tablolar ayrılır.
-- İlk satırın metni, yazı biçimi ve hücrelerin kapsadığı sütunlar aynı olmalı. En az iki ayrı başlık hücresinde harf bulunmalı. Başlıktan veri satırına uzanan bir hücre varsa tablolar ayrı kalır.
+- İlk satırın metni ve hücrelerin kapsadığı sütunlar aynı olmalı. Seçilebilir metinde yazı biçimi de eşleşmeli. En az iki ayrı başlık hücresinde harf bulunmalı. Başlıktan veri satırına uzanan bir hücre varsa tablolar ayrı kalır.
 - Sayfa boyutları ve her sütun sınırının yatay konumu ilk sayfaya göre en fazla 2 punto değişebilir. Veri satırlarındaki birleşimler sayfadan sayfaya farklı olabilir.
 - Başlık satırını `--keep` ile korursanız her sayfada kalır. Son satırı kapsayan bir hücrede tek başına “Toplam”, “Genel toplam”, “Total” veya “Grand total” yazıyorsa bu tablonun sonuna yeni sayfa eklenmez.
 
@@ -229,7 +229,18 @@ Birleştirme yalnız seçtiğiniz aralıktaki ardışık sayfalarda uygulanır. 
 
 `--page-markers` ile devam sayfasının işareti ilk veri satırının ilk hücresine girer. Örneğin `<!-- s. 2 -->` Markdown kaynağında görünür ve tabloyu bölmez. `verify` her sayfayı karşılaştırırken ortak başlığı geçici olarak o sayfanın satırlarına ekler ve sayfadaki tablonun içerik özetini kontrol eder.
 
-**Sayfa geçişlerini PDF'ten denetleyin.** Başlıkları ve sütunları aynı olan iki bağımsız liste de bu koşulları sağlayabilir. `TAM EŞLEŞME` metnin korunduğunu gösterir. Ayrı listeler için yalnız `--tables` kullanın.
+**Taranmış bir listeyi birleştirmek için** `--ocr` ekleyin. Aşağıdaki komut rakamları ikinci kez okur ve sayfa geçişlerini işaretler.
+
+```bash
+uv run scripts/pdf2md.py convert tarama.pdf tarama-md --ocr --join-tables --page-markers --ocr-check-numbers
+uv run scripts/pdf2md.py verify tarama-md/tarama.md tarama.pdf
+```
+
+- Taranmış sayfada tablo dışında metin veya ikinci bir tablo varsa o sayfa ayrı kalır. Bu kontrol, satır filtreleri uygulanmadan önceki metni de dikkate alır.
+- Başlıktaki bir sözcüğün OCR güven puanı 80'in altındaysa tablolar ayrı kalır. Sayı kontrolü açıksa başlıktaki rakamlı hücreler iki okumada da eşleşmelidir. Veri satırlarındaki okuma farkları rapora yazılır ve ilk okuma korunur.
+- Örneğin `<!-- OCR s. 2–4 -->` ile başlayan blok üç sayfayı kapsar. Üçüncü sayfada bir hücre için verilen “satır 2” uyarısı, PDF'in üçüncü sayfasındaki başlığın hemen altını gösterir. `verify` her parçanın bütünlüğünü kontrol eder. Yalnız görüntü içeren PDF'lerde yine `GÖRSEL KONTROL GEREKLİ` sonucunu verir.
+
+**Sayfa geçişlerini PDF'ten denetleyin.** Başlıkları ve sütunları aynı olan iki bağımsız liste de bu koşulları sağlayabilir. Listeleri ayrı tutmak için seçilebilir metinde `--tables`, taramalarda `--ocr --tables` kullanın.
 
 **Taranmış tablolar.** `--ocr --tables` bir sayfadaki ayrı tabloları yukarıdan aşağıya, aynı hizadakileri soldan sağa aktarır. Her tabloyu ayrı bir blok olarak yazar. Aradaki açıklamaları ve başlıkları korur. Yatay ve dikey çizgilerin koyu ve kesintisiz olması gerekir.
 
@@ -255,15 +266,16 @@ Ek işlem bütün tablolardaki düşük güvenli hücrelere öncelik verir. Birl
 |---|---|
 | `counts.tables` | Çıktıdaki toplam tablo sayısı. Birkaç sayfadan birleştirilen her tablo bir kez sayılır |
 | `counts.joined_tables` | `--join-tables` kullanıldığında birden fazla sayfadan oluşturulan tablo sayısı |
-| `tables[].parts` | Kaynak sayfaların sıralı listesi. Her parçada sayfa numarası (`page`), başlık hariç satır sayısı (`data_rows`) ve başlık dahil, sayfa işareti olmadan hesaplanan içerik özeti (`sha256`) bulunur. Çıktı HTML ise her parçanın özeti de HTML biçiminden alınır |
+| `tables[].parts` ve `ocr_blocks[].parts` | Birleştirilen tabloların kaynak sayfaları. Her parçada sayfa numarası (`page`), başlık hariç satır sayısı (`data_rows`) ve başlık dahil, sayfa işareti olmadan hesaplanan içerik özeti (`sha256`) bulunur. Çıktı HTML ise her parçanın özeti de HTML biçiminden alınır. OCR bloğunu çevreleyen yorumlar parça özetine dahil edilmez |
 | `tables` | PDF'in metin katmanından gelen tabloların sayfaları ve içerik özetleri. Birleşik hücreli tablolarda ayrıca `rows`, `columns` ve `merged_cells` bulunur. Konumlar çıktıdaki tablonun başlığından itibaren 1'den sayılır. Devam sayfasında satır numarası sıfırlanmaz |
-| `ocr_table_pages` | Taranmış görüntüden tablo çıkarılan sayfalar |
-| `ocr_tables` | Her tablonun sayfası, sayfadaki sıra numarası (`table`), boyutları (`rows`, `columns`) ve birleşik hücreleri (`merged_cells`). Birleşimde sol üst hücrenin konumu, `rowspan` ve `colspan` verilir |
+| `ocr_blocks` | Çıktıdaki her OCR bloğunun ilk sayfası ve içerik özeti. Birleştirilen HTML tablolarında `rows`, `columns` ve `merged_cells` çıktıdaki tek tablonun boyutlarını ve konumlarını verir |
+| `ocr_table_pages` | Devam sayfaları dahil taranmış görüntüden tablo çıkarılan bütün sayfalar |
+| `ocr_tables` | Birleştirmeden önce her kaynak tablonun sayfası, sayfadaki sıra numarası (`table`), boyutları (`rows`, `columns`) ve birleşik hücreleri (`merged_cells`). Birleşimde sol üst hücrenin konumu, `rowspan` ve `colspan` verilir |
 | `ocr_low_confidence_cells` | En az bir sözcük için Tesseract güven puanı 80'in altında olan hücreler. Sayfa, satır ve sütun 1'den başlar. Başlık ilk satırdır. Yüksek puan da doğruluk garantisi vermez |
 | `ocr_number_checks` | Yalnızca `--ocr-check-numbers` ile yazılır. Her kayıtta sayfa, satır, sütun ve `status` bulunur. `different` iki okumanın farklı olduğunu gösterir ve her iki metni de içerir (`first`, `second`). `match` iki okumanın aynı olduğunu, `unreadable` ikinci okumanın başarısız olduğunu, `skipped` sınıra ulaşıldığını belirtir. İki okuma da aynı hatayı yapabilir |
 | `table_fallback_pages` | En az bir tablo adayının düz metin olarak işlendiği sayfalar |
 
-Bir sayfada birden fazla tablo aktarılmışsa `ocr_low_confidence_cells` ve `ocr_number_checks` kayıtlarında `table` da bulunur. Numaralar her sayfada 1'den başlar ve çıktıdaki tablo sırasını izler. Birleşik hücre için sol üst köşenin satır ve sütununa bakın.
+Bir sayfada birden fazla tablo aktarılmışsa `ocr_low_confidence_cells` ve `ocr_number_checks` kayıtlarında `table` da bulunur. Numaralar her sayfada 1'den başlar ve çıktıdaki tablo sırasını izler. Birleşik hücre için sol üst köşenin satır ve sütununa bakın. Tabloları birleştirdiğinizde bile OCR uyarılarında ve sayı kontrollerinde satırlar her kaynak sayfanın başlığından itibaren sayılır.
 
 `--raw-text` ile `--tables`, `--join-tables` veya `--ocr` birlikte kullanılamaz.
 
@@ -385,15 +397,19 @@ uv run scripts/pdf2md.py verify output/document.md document.pdf
 
 Use `--tables` for ruled tables with selectable text, including merged cells. No OCR is needed. Stacked and side-by-side tables are processed separately. When their top edges are within 3 points, the converter finishes the left table before starting the next one. The `--drop` and `--keep` filters apply to rows within each table. An incomplete rule can leave one table as plain text while the adjacent table keeps its columns. Text spanning two tables can cause both to fall back to plain text. Use `--ocr --tables` for scans with dark, continuous horizontal and vertical rules. Separate tables appear from top to bottom and, when aligned, from left to right. The first row becomes the header. Empty cells retain their positions. Both vector and scanned tables with rectangular merged cells use HTML `rowspan` and `colspan` inside the Markdown file. Other tables use standard pipe syntax. Ambiguous boundaries can cause the page to fall back to plain OCR text. Neither option can be combined with `--raw-text`.
 
-For a list that continues across pages, use `--join-tables`. It enables `--tables` and keeps a single header when consecutive pages have one ruled text table each, matching headers and aligned columns near the page break. The first row must have at least two cells containing letters. The header text, formatting and column spans must match. Scans and tables with cells spanning the header and body stay separate.
+For a list that continues across pages, use `--join-tables`. It enables `--tables` and keeps a single header when consecutive pages have one ruled text table each, matching headers and aligned columns near the page break. The first row must have at least two cells containing letters. Header text and column spans must match, as must formatting for selectable text. A cell spanning the header and body prevents joining.
 
-If any page contains merged cells, the joined table uses HTML. Body cells may span different rows or columns on each page. A new table starts before adding a page would take the HTML table above 10,000 grid positions, including the header. With `--page-markers`, the first data cell on each continuation page contains the page number as an HTML comment. Check `counts.joined_tables`, the source pages and row counts in `parts`, and the final positions in `merged_cells`. Independent lists can have identical headers and layouts. Check the page breaks against the PDF and use `--tables` alone to keep lists separate.
+Use `--ocr --join-tables` for consecutive scans. Each page must contain a single ruled table without other text. Scanned and selectable tables stay separate. The first table must end in the bottom 15% of the page and the next must start in the top 15%. Page dimensions and column boundaries must match the first page within 2 points. A header word with confidence below 80 prevents joining. With `--ocr-check-numbers`, both readings must agree for every header cell containing digits.
+
+Each joined scan produces a single OCR block. For example, `<!-- OCR s. 2–4 -->` covers three pages. See `ocr_blocks[].parts` for the source pages and row counts. The output layout of a joined HTML table is recorded in `ocr_blocks`. The entries in `ocr_tables`, cell warnings and number checks retain the original page and row numbers. Verification checks each part against the saved output. Review the OCR text against the page images.
+
+If any page contains merged cells, the joined table uses HTML. Body cells may span different rows or columns on each page. A new table starts before adding a page would take the HTML table above 10,000 grid positions, including the header. With `--page-markers`, the first data cell on each continuation page contains the page number as an HTML comment. Check `counts.joined_tables`, the source pages and row counts in `parts`, and the final positions in `merged_cells`. Independent lists can have identical headers and layouts. Check the page breaks against the PDF. To keep lists separate, use `--tables` for selectable text or `--ocr --tables` for scans.
 
 When only reading order differs on table pages, `verify` can recheck the original, unedited output against `pdftotext -layout`. If that still interleaves adjacent tables, the verifier can compare Poppler word positions (`-raw -bbox`) with table boundaries read from the PDF. The words must match the raw extraction. Both checks require consistent numbers, the same characters on each source page and an exact text match in the resulting order.
 
 Review `tables` for the text layer and `ocr_tables` for scans. Both include the dimensions and `merged_cells` for tables with merged cells. Check `ocr_low_confidence_cells` for words with a confidence score below 80. On pages with multiple scanned tables, cell warnings and number checks include a `table` index in output order. All positions start at 1, including the header row. Merged cells use their top-left position. Check amounts and boundaries against the image even when confidence is high.
 
-Add `--ocr-check-numbers` to `--ocr --tables` to reread scanned cells containing digits. Markdown keeps the first reading. Review `ocr_number_checks` for differences (`different`, with both readings), failed attempts (`unreadable`) and cells beyond the time or count limit (`skipped`). Low-confidence cells take priority. Each page gets up to 64 attempts and 10 seconds, with a 3-second limit per cell. Both readings can make the same mistake even when the status is `match`.
+Add `--ocr-check-numbers` to `--ocr --tables` or `--ocr --join-tables` to reread scanned cells containing digits. Markdown keeps the first reading. Review `ocr_number_checks` for differences (`different`, with both readings), failed attempts (`unreadable`) and cells beyond the time or count limit (`skipped`). Low-confidence cells take priority. Each page gets up to 64 attempts and 10 seconds, with a 3-second limit per cell. Both readings can make the same mistake even when the status is `match`.
 
 `verify` reports the following verdicts.
 

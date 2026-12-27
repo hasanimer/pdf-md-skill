@@ -2,7 +2,7 @@
 import bisect, math, re, shutil, subprocess, time
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 
 import pypdfium2 as pdfium
@@ -23,6 +23,7 @@ class ScannedTable:
     cells: list[list[str | None]]  # None birleşik hücrenin devamı, "" gerçek boş hücre
     uncertain: set[tuple[int, int]]
     boxes: dict[tuple[int, int], tuple[int, int, int, int]]
+    header_lines: set[int] = field(default_factory=set)
 
     def bounds(self, r, c):
         height, width = self.grid.spans.get((r, c), (1, 1))
@@ -37,6 +38,8 @@ class PageText:
     tables: tuple[ScannedTable, ...] = ()
     # Satır filtrelerinden sonra yalnız korunan tablolarla çağrılır.
     read_numbers: Callable[[list[ScannedTable]], tuple[dict, ...]] | None = None
+    # Sayfalar arası hizayı karşılaştırmak için görüntüyü saklamadan boyutunu taşı.
+    raster: tuple[int, int, int] | None = None  # genişlik, yükseklik (piksel), dpi
 
 
 def _run(command, label, image=None, *, timeout=None):
@@ -188,7 +191,7 @@ def _fill_table(grid, lines, start, pixels, width, dpi, check_numbers):
     xs, ys = grid.xs, grid.ys
     cells, owners = _grid_cells(len(ys) - 1, len(xs) - 1, grid.spans)
     table = ScannedTable(start, start + len(lines), grid, cells, set(), {})
-    for words in lines:
+    for index, words in enumerate(lines, start):
         for x, y, right, bottom, word, confidence in words:
             pos = bisect.bisect_right(ys, y) - 1, bisect.bisect_right(xs, x) - 1
             r, c = owners.get(pos, pos)
@@ -196,6 +199,8 @@ def _fill_table(grid, lines, start, pixels, width, dpi, check_numbers):
             if not (x1 < x and y1 < y and right < x2 and bottom < y2):
                 return None
             cells[r][c] = (cells[r][c] + " " + word).strip()
+            if r == 0:
+                table.header_lines.add(index)
             if check_numbers:
                 left, top, x2, y2 = table.boxes.get((r, c), (x, y, right, bottom))
                 table.boxes[r, c] = min(left, x), min(top, y), max(x2, right), max(y2, bottom)
@@ -251,7 +256,7 @@ def _positioned(tsv, grids, pixels, width, dpi, *, read_cell=None):
             groups = sorted(groups, key=lambda words: min(w[1] for w in words))
         text.extend(" ".join(word[4] for word in words) for words in groups)
     checks = partial(_check_numbers, read_cell) if read_cell is not None else None
-    return PageText(text, True, tuple(tables), checks)
+    return PageText(text, True, tuple(tables), checks, (width, len(pixels) // width, dpi))
 
 
 def _read_page(page, exe, lang, label, tables, *, check_numbers=False):
