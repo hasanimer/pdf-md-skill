@@ -199,14 +199,16 @@ uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 
 **Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan çizgili tabloları işler. İlk satırı başlık yapar, boş hücreleri korur ve bir hücrenin içindeki satırları boşlukla birleştirir. Normal Markdown tablolarında hücre içindeki `|` işaretini `\|` olarak yazar. Birleşik hücre içeren tablo için HTML kullanır.
 
-**Seçilebilir metinli tablolar.** Çizgiler PDF'te yatay ve dikey çizim nesneleriyse aşağıdaki komutlar yeterlidir. Aynı sayfada alt alta duran tablolar ayrı ayrı işlenir.
+**Seçilebilir metinli tablolar.** Çizgiler PDF'te yatay ve dikey çizim nesneleriyse aşağıdaki komutlar yeterlidir. Aynı sayfadaki tablolar yukarıdan aşağıya aktarılır. Üst kenarları en fazla 3 punto farklı olan tablolar aynı hizada kabul edilir ve soldan sağa okunur. Soldaki tablonun tüm satırları biter, ardından sağdaki tablo başlar.
 
 ```bash
 uv run scripts/pdf2md.py convert belge.pdf belge-md --tables
 uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 ```
 
-Aynı kenarın bitişik parçaları tek çizgi sayılır. Kesik veya yarım kalan çizgiler, açık çerçeveler, iç içe tablolar ve hücre sınırını aşan yazılar belirsizlik yaratır. Bu durumda ilgili tablo düz metne dönebilir. Aynı hizada yan yana bulunan metinli tablolar da bağımsız aktarılamayabilir. Her tablo için birleşimlerden önce en fazla 10.000 hücre işlenir.
+Aynı kenarın bitişik parçaları tek çizgi sayılır. Kesik veya yarım kalan çizgiler, açık çerçeveler, iç içe tablolar ve hücre sınırını aşan yazılar belirsizlik yaratır. Bu durumda ilgili tablo düz metne dönebilir. Bir çizgi yarım kaldığında yanındaki sağlam tablo yine aktarılabilir. Tek bir yazı parçası iki tabloyu birden kesiyorsa her ikisi de düz metinde kalır. Her tablo için birleşimlerden önce en fazla 10.000 hücre işlenir.
+
+Yan yana tablolarda `--drop` ve `--keep` her tablonun kendi satırlarına uygulanır. Örneğin `--drop 'Kira'` solda eşleşen satırı kaldırır. Sağda aynı yükseklikte duran satırda bu sözcük yoksa o satır ve sağ tablonun biçimi korunur. Tablonun yanındaki bir sayı sayfa numarası gibi görünse de otomatik olarak silinmez.
 
 **Taranmış tablolar.** `--ocr --tables` bir sayfadaki ayrı tabloları yukarıdan aşağıya, aynı hizadakileri soldan sağa aktarır. Her tabloyu ayrı bir blok olarak yazar. Aradaki açıklamaları ve başlıkları korur. Yatay ve dikey çizgilerin koyu ve kesintisiz olması gerekir.
 
@@ -281,7 +283,7 @@ flowchart TD
 
 **Doğrulamada**
 
-- Özgün Markdown dosyasında yalnız tablo sayfalarının okuma sırası farklıysa ve sayılar uyuşuyorsa `verify` sayfa düzenini de `pdftotext -layout` ile denetler. Bu sıra ancak PDF’teki karakterler her sayfada korunmuşsa ve metin Markdown ile eksiksiz, aynı sırada eşleşmişse kabul edilir. Değiştirilen tablolar için bu yol kullanılmaz.
+- Özgün Markdown dosyasında yalnız tablo sayfalarının okuma sırası farklıysa ve sayılar uyuşuyorsa `verify` sayfa düzenini de `pdftotext -layout` ile denetler. Bu yöntem yan yana tabloları tek satır gibi okuyabilir. O durumda `verify`, Poppler'ın verdiği sözcük konumlarını (`-raw -bbox`) PDF'ten yeniden çıkardığı tablo sınırlarıyla karşılaştırır. Ek kontrol için sözcükler ham okumayla aynı olmalı, her sayfanın karakterleri korunmalı ve son metin Markdown ile aynı sırada eksiksiz eşleşmelidir. Markdown değiştiyse ek kontrol yapılmaz.
 - Başlıkların, paragrafların ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez; görsellerin içindeki yazıyı görmez.
 - OCR katmanlı taramalarda OCR hatasını göremez.
 - `verify` iki rakam arasındaki `∙` ve `•` işaretlerini korur. Örneğin `12∙500` ile `12500` farklıdır. Markdown'ı elle düzenlerken çarpma yıldızını `\*` yazın. Aynı satırdaki iki yıldız italik biçimlendirme olarak okunabilir.
@@ -358,9 +360,9 @@ uv run scripts/pdf2md.py verify output/document.md document.pdf
 
 `probe` assesses suitability for the default conversion. For scans, install Tesseract and the relevant language data. Run `tesseract --list-langs` to check availability. The default is Turkish (`tur`). For English, add `--ocr --ocr-lang eng` to the conversion command. Only pages detected as scans are sent to local Tesseract.
 
-Use `--tables` for ruled tables with selectable text, including merged cells. No OCR is needed. Vertically stacked tables are processed separately. Side-by-side text on the same lines can trigger plain-text fallback. Use `--ocr --tables` for scans with dark, continuous horizontal and vertical rules. Separate tables appear from top to bottom and, when aligned, from left to right. The first row becomes the header. Empty cells retain their positions. Both vector and scanned tables with rectangular merged cells use HTML `rowspan` and `colspan` inside the Markdown file. Other tables use standard pipe syntax. Ambiguous boundaries can cause the page to fall back to plain OCR text. Neither option can be combined with `--raw-text`.
+Use `--tables` for ruled tables with selectable text, including merged cells. No OCR is needed. Stacked and side-by-side tables are processed separately. When their top edges are within 3 points, the converter finishes the left table before starting the next one. The `--drop` and `--keep` filters apply to rows within each table. An incomplete rule can leave one table as plain text while the adjacent table keeps its columns. Text spanning two tables can cause both to fall back to plain text. Use `--ocr --tables` for scans with dark, continuous horizontal and vertical rules. Separate tables appear from top to bottom and, when aligned, from left to right. The first row becomes the header. Empty cells retain their positions. Both vector and scanned tables with rectangular merged cells use HTML `rowspan` and `colspan` inside the Markdown file. Other tables use standard pipe syntax. Ambiguous boundaries can cause the page to fall back to plain OCR text. Neither option can be combined with `--raw-text`.
 
-When only reading order differs on table pages, `verify` can recheck the original, unedited output against `pdftotext -layout`. This requires consistent numbers, the same characters on each source page and an exact text match in layout order.
+When only reading order differs on table pages, `verify` can recheck the original, unedited output against `pdftotext -layout`. If that still interleaves adjacent tables, the verifier can compare Poppler word positions (`-raw -bbox`) with table boundaries read from the PDF. The words must match the raw extraction. Both checks require consistent numbers, the same characters on each source page and an exact text match in the resulting order.
 
 Review `tables` for the text layer and `ocr_tables` for scans. Both include the dimensions and `merged_cells` for tables with merged cells. Check `ocr_low_confidence_cells` for words with a confidence score below 80. On pages with multiple scanned tables, cell warnings and number checks include a `table` index in output order. All positions start at 1, including the header row. Merged cells use their top-left position. Check amounts and boundaries against the image even when confidence is high.
 

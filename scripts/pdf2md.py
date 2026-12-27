@@ -216,23 +216,86 @@ def build_line(row, pageno, page_h, cell=False):
     return line
 
 
+def table_regions(page):
+    """Tablo sınırları ve varsa hücre düzeni. Aynı hizadaki tablolar soldan sağa okunur."""
+    def overlap(a, b):
+        return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+    grids = [(xs, ys, {}) for xs, ys in page.grid_boxes] + page.merged_grids
+    regions = [((xs[0], ys[0], xs[-1], ys[-1]), (xs, ys, spans)) for xs, ys, spans in grids]
+    if 0 < len(grids) < page.grids:
+        # Bozuk bir tablo da yanındaki sağlam tablodan ayrı, kendi yerinde okunmalı.
+        # Birbiriyle çakışan adaylara veya iç içe bölgelere metin atama.
+        for box in page.grid_bounds:
+            if any(overlap(box, b) for b, _ in regions):
+                continue
+            if not any(b is not box and overlap(box, b) for b in page.grid_bounds):
+                regions.append((box, None))
+    regions.sort(key=lambda item: item[0][1])
+    ordered = []
+    start = 0
+    while start < len(regions):
+        top = regions[start][0][1]
+        stop = start + 1
+        while stop < len(regions) and regions[stop][0][1] <= top + 3:
+            stop += 1
+        ordered.extend((top, box, grid) for box, grid in sorted(regions[start:stop], key=lambda item: item[0][0]))
+        start = stop
+    return ordered
+
+
+def table_rows(page):
+    """Görsel satırları oluşturmadan önce yan yana tabloların parçalarını ayır."""
+    regions = table_regions(page)
+    groups, outside, blocked = [[] for _ in regions], [], set()
+    for piece in page.pieces:
+        mid = (piece["y0"] + piece["y1"]) / 2
+        low, high = sorted((mid, piece["base"]))
+        hits = [i for i, (_, (x0, y0, x1, y1), _) in enumerate(regions)
+                if low <= y1 and high >= y0 and piece["x0"] <= x1 and piece["x1"] >= x0]
+        if len(hits) == 1:
+            groups[hits[0]].append(piece)
+        else:
+            outside.append(piece)
+            if hits and any(s["text"].strip() for s in piece["spans"]):
+                blocked.update(hits)       # iki tabloyu kesen metni bölme, iki kez de yazma
+
+    blocks, uncertain = [], False
+    for i, ((top, _, grid), pieces) in enumerate(zip(regions, groups)):
+        if i in blocked:
+            outside.extend(pieces)
+        elif pieces:
+            local, columns = page_rows(pieces)
+            table = ruled_table(page, local, *grid) if grid else None
+            uncertain |= columns and table is None
+            blocks.append((top, local, table))
+    plain, multicol = page_rows(outside)
+    blocks.extend((row["base"], [row], None) for row in plain)
+    rows, tables = [], []
+    for _, group, table in sorted(blocks, key=lambda block: block[0]):
+        if table:
+            tables.append((len(rows), len(rows) + len(group), *table))
+        rows.extend(group)
+    return rows, multicol or uncertain, tables
+
+
 def read_pages(path, first, last, tables=False):
     """Sayfaların satırları ve özellikleri: [(satırlar, {no, rotated, multicol, images, hidden})]."""
     out = []
     with Document(path) as doc:
         for page in doc.pages(first, last, grids=tables):
-            rows, multicol = page_rows(page.pieces)
-            info = {"no": page.number, "rotated": page.rotated, "multicol": multicol, "images": page.images,
+            info = {"no": page.number, "rotated": page.rotated, "images": page.images,
                     "hidden": page.hidden, "broken": page.broken}
-            if tables and page.grids:
+            if page.grids:
                 info["grids"] = page.grids
-                grids = [(xs, ys, {}) for xs, ys in page.grid_boxes] + page.merged_grids
-                info["tables"] = [table for grid in grids if (table := ruled_table(page, rows, *grid))]
+                rows, info["multicol"], info["tables"] = table_rows(page)
+            else:
+                rows, info["multicol"] = page_rows(page.pieces)
             lines = [build_line(r, page.number, page.height) for r in rows]
-            if tables and page.grids:
+            if page.grids:
                 for ln in lines:
-                    if ln["text"] and any(y0 <= ln["base"] <= y1 and ln["x1"] >= x0 and ln["x0"] <= x1
-                                          for x0, y0, x1, y1 in page.grid_bounds):
+                    # Aynı yükseklikteki not da ayrı satır oldu. Tek başına kalan tutarı sayfa numarası sanma.
+                    if ln["text"] and any(y0 <= ln["base"] <= y1 for _, y0, _, y1 in page.grid_bounds):
                         ln["in_grid"] = True
             out.append((lines, info))
     return out
@@ -813,12 +876,8 @@ def markdown_table(cells):
 
 def ruled_table(page, rows, xs, ys, spans):
     """Metni yalnız görünen kenarlara göre ayır. Birleşimde her parça sol üst hücreye yazılır."""
-    indices = [i for i, row in enumerate(rows) if ys[0] <= row["base"] <= ys[-1]]
-    if not indices:
-        return None
     cells, owners = _grid_cells(len(ys) - 1, len(xs) - 1, spans)
-    for index in indices:
-        row = rows[index]
+    for row in rows:
         band = bisect.bisect_right(ys, row["base"]) - 1
         pieces = collections.defaultdict(list)
         for piece in row["pieces"]:
@@ -827,8 +886,8 @@ def ruled_table(page, rows, xs, ys, spans):
             pos = band, bisect.bisect_right(xs, piece["x0"]) - 1
             r, col = owners.get(pos, pos)
             h, w = spans.get((r, col), (1, 1))
-            # Satırda tablonun yanında da metin varsa ya da bir parça sınırı kesiyorsa hücre tahmin etme.
-            if (r >= len(cells) or not 0 <= col < len(xs) - 1 or piece["x1"] > xs[col + w] + 0.5
+            # Bir parça sınırı kesiyorsa hücre tahmin etme.
+            if (not 0 <= r < len(cells) or not 0 <= col < len(xs) - 1 or piece["x1"] > xs[col + w] + 0.5
                     or not ys[r] < piece["base"] < ys[r + h]
                     or not ys[r] < (piece["y0"] + piece["y1"]) / 2 < ys[r + h]):
                 return None
@@ -841,7 +900,7 @@ def ruled_table(page, rows, xs, ys, spans):
     if not any(cells[0]) or not any(any(row) for row in cells[1:]) or sum(map(any, zip(*cells))) < 2:
         return None
     text = html_table(cells, spans) if spans else markdown_table(cells)
-    return indices[0], indices[-1] + 1, text, table_layout(cells, spans) if spans else {}
+    return text, table_layout(cells, spans) if spans else {}
 
 
 def table_lines(pages, info, keep_rx, drop_rx):
@@ -1960,6 +2019,19 @@ def pdftotext(pdf, first, last, mode):
     return res.stdout.split("\f")[:-1], skipped
 
 
+def word_boxes(pdf, number, tokens):
+    """Konumları yalnız -raw sözcüklerinin tamamı aynı sırada geri geldiyse kullan."""
+    res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-raw", "-bbox", "-f", str(number), "-l", str(number), pdf, "-"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if res.returncode or res.stdout.count("<page ") != 1:
+        return []
+    pattern = (r'<word xMin="(-?\d+(?:\.\d+)?)" yMin="(-?\d+(?:\.\d+)?)" '
+               r'xMax="(-?\d+(?:\.\d+)?)" yMax="(-?\d+(?:\.\d+)?)">(.*?)</word>')
+    words = [(html.unescape(word), float(x), float(y), float(right), float(bottom))
+             for x, y, right, bottom, word in re.findall(pattern, res.stdout)]
+    return words if len(words) == res.stdout.count("<word ") and [w[0] for w in words] == tokens else []
+
+
 def printed_once(pdf, number, text, flow):
     """Kalın ya da gölgeli görünsün diye aynı yere iki kez basılmış metni -raw iki kez yazar; ikincisi çıkarılır.
 
@@ -1977,16 +2049,13 @@ def printed_once(pdf, number, text, flow):
 
     if raw - once < 4 and not any(map(repeats, range(len(tokens)))):
         return text
-    res = subprocess.run(["pdftotext", "-enc", "UTF-8", "-raw", "-bbox", "-f", str(number), "-l", str(number), pdf, "-"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace")
-    words = [(html.unescape(word), float(x), float(y)) for x, y, word in
-             re.findall(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)"[^>]*>(.*?)</word>', res.stdout)]
-    if [w[0] for w in words] != tokens:
+    words = word_boxes(pdf, number, tokens)
+    if not words:
         return text                     # kutular sözcüklerle eşlenemedi
     places, out, at = collections.defaultdict(list), [], 0
     for ln in text.split("\n"):
         kept, n = [], len(ln.split())
-        for word, x, y in words[at:at + n]:
+        for word, x, y, _, _ in words[at:at + n]:
             if not any(abs(x - p) < 1.5 and abs(y - q) < 1 for p, q in places[word]):
                 kept.append(word)
             places[word].append((x, y))
@@ -2025,24 +2094,74 @@ def reference_pages(pdf, first, last):
     return orders, "pdftotext"
 
 
-def table_order_match(pdf, raw, by_page, b, ignore, previous):
+def beside_table_text(pdf, page, original, count):
+    """Poppler'ın sözcük kutularını PDF'ten yeniden bulunan ayrık tablolara yerleştir."""
+    regions = table_regions(page)
+    if len(regions) != count or page.grids != count or any(grid is None for _, _, grid in regions):
+        return None
+    boxes = [box for _, box, _ in regions]
+    if not any(left[3] > right[1] for left, right in zip(boxes, boxes[1:])):
+        return None
+    words = word_boxes(pdf, page.number, original.split())
+    groups, gaps = [[] for _ in boxes], [[] for _ in range(len(boxes) + 1)]
+    for word, x, y, right, bottom in words:
+        if not x < right or not y < bottom:
+            return None
+        band = [(i, box) for i, box in enumerate(boxes) if y < box[3] and bottom > box[1]]
+        if not band:
+            # Başlıklar ve aradaki açıklamalar kendi sıralarında kalır.
+            gaps[sum(box[3] <= y for box in boxes)].append(word)
+            continue
+        inside = [i for i, (x0, y0, x1, y1) in band if x0 <= x and right <= x1 and y0 <= y and bottom <= y1]
+        if len(inside) != 1:
+            return None     # sınırı kesen sözcük veya tablonun yanında başka yazı
+        groups[inside[0]].append((y, x, word))
+    if not all(groups):
+        return None
+    lines = []
+    for gap, group in zip(gaps, groups):
+        lines.extend((" ".join(gap), " ".join(w for _, _, w in sorted(group, key=lambda item: item[:2]))))
+    return "\n".join([*lines, " ".join(gaps[-1])])
+
+
+def table_order_match(pdf, raw, by_page, b, ignore, previous, tables=()):
     """Sütunları karıştıran okuma sırasını yalnız bağımsız ve eksiksiz bir sayfa düzeni doğrularsa değiştir."""
+    def check(layout):
+        result = compare([layout], by_page, b, ignore)
+        if (not result["diffs"] and not result["moved"] and not result["unfound"]
+                and result["a"] == previous["a"] and result["removed"] == previous["removed"]):
+            return result
+
     with tempfile.TemporaryDirectory() as tmp, open_pdf(pdf) as doc:
         visible = os.path.join(tmp, "gorunen.pdf")
         source = visible if doc.save_visible(visible) else pdf
         texts, skipped = pdftotext(source, raw[0][0], raw[-1][0], ["-layout"])
-    if skipped or len(texts) != len(raw):
-        return None
-    layout = []
-    for (page, original), text in zip(raw, texts):
-        # Bir sayfadaki kayıp diğerindeki eklemeyle kapanamaz.
-        if collections.Counter(clean(original)) != collections.Counter(clean(text)):
+        if skipped or len(texts) != len(raw):
             return None
-        layout.append((page, text))
-    result = compare([layout], by_page, b, ignore)
-    if (not result["diffs"] and not result["moved"] and not result["unfound"]
-            and result["a"] == previous["a"] and result["removed"] == previous["removed"]):
-        return result
+        layout = []
+        for (page, original), text in zip(raw, texts):
+            # Bir sayfadaki kayıp diğerindeki eklemeyle kapanamaz.
+            if collections.Counter(clean(original)) != collections.Counter(clean(text)):
+                return None
+            layout.append((page, text))
+        if result := check(layout):
+            return result, "pdftotext -layout"
+
+        # -layout da yan yana tabloları tek satır gibi okuyabilir. Raporun metnini kullanma.
+        counts = collections.Counter(t["page"] for t in tables)
+        beside = {m["page"] for m in previous.get("moved", ()) if counts[m["page"]] > 1}
+        if not beside:
+            return None
+        positioned = list(raw)
+        for i, (page, original) in enumerate(raw):
+            if page in beside:
+                text = beside_table_text(source, doc.page(page, grids=True), original, counts[page])
+                if text is None or collections.Counter(clean(original)) != collections.Counter(clean(text)):
+                    return None
+                positioned[i] = layout[i] = page, text
+        # Diğer sayfalarda ilk okuma zaten doğru olabilir.
+        if result := check(positioned) or check(layout):
+            return result, "pdftotext -layout / -raw -bbox"
     return None
 
 
@@ -2244,9 +2363,9 @@ def cmd_verify(args):
     if (engine and original_tables and not table_changed and not gone and not new
             and r["moved"] and not r["diffs"] and not r["unfound"]
             and {m["page"] for m in r["moved"]} <= {t["page"] for t in report["tables"]}):
-        layout = table_order_match(args.pdf, orders[0], by_page, b, ignore, r)
+        layout = table_order_match(args.pdf, orders[0], by_page, b, ignore, r, report["tables"])
         if layout is not None:
-            r, engine = layout, "pdftotext -layout"
+            r, engine = layout
     if pdf_stamp(args.pdf) != stamp:
         die("PDF doğrulama sırasında değişti; dosyaları denetle.")
     if recognized:

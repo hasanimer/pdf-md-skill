@@ -1301,6 +1301,215 @@ def test_vector_merge_rectangular(tmp):
     assert md.count("Bakım arası") == 1 and "<tr><td>Teslim</td></tr>" in md
 
 
+def beside_grid(p, x, y, rows, divider=0):
+    """İki sütun. İç çizgi 30 punto aşağıdan başlarsa başlık birleşik, 15 ise çizgi eksik."""
+    for i in range(len(rows) + 1):
+        p.draw_line((x, y + 30 * i), (x + 160, y + 30 * i))
+    for dx in (0, 80, 160):
+        p.draw_line((x + dx, y + (divider if dx == 80 else 0)), (x + dx, y + 30 * len(rows)))
+    for i, row in enumerate(rows):
+        for j, text in enumerate(row):
+            if text:
+                put(p, x + 8 + 80 * j, y + 20 + 30 * i, text)
+
+
+def test_beside_three_tables(tmp):
+    """Üç tablo ortak satırlara yazılmış. Boş hücrelerde komşu tablodan değer görünmemeli."""
+    def page(p, n):
+        for x, title, amount in [(396, "Doğu", "312"), (216, "Batı", "254"), (36, "Kuzey", "146")]:
+            beside_grid(p, x, 110, [(title, "Adet"), ("Kutu", amount), ("Dosya", "")])
+    files = draw_pdf(tmp, "uc", 1, page)
+    _, plain = converted(files)
+    assert "| --- |" not in plain and "Kuzey Adet Batı Adet Doğu Adet" in plain, plain
+    _, md = converted(files, "--tables")
+    blocks = [s for s in md.strip().split("\n\n") if s.startswith("| ")]
+    assert blocks == [f"| {title} | Adet |\n| --- | --- |\n| Kutu | {amount} |\n| Dosya |  |"
+                      for title, amount in [("Kuzey", "146"), ("Batı", "254"), ("Doğu", "312")]], md
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert report["counts"]["tables"] == 3 and report["table_fallback_pages"] == []
+
+
+def test_beside_merged_first(tmp):
+    """Sağdaki tablo önce çizilmiş ve iki punto yukarıda olsa da soldaki birleşimli tablo önce gelir."""
+    def page(p, n):
+        beside_grid(p, 330, 108, [("Birim", "Tutar"), ("Satış", "45,60")])
+        beside_grid(p, 50, 110, [("Depo", ""), ("Kalem", "17")], divider=30)
+    files = draw_pdf(tmp, "hiza", 1, page)
+    _, md = converted(files, "--tables", "--split-level", "1")
+    assert '<th colspan="2">Depo</th>' in md and '<td>Kalem</td><td>17</td>' in md, md
+    assert '</table>\n\n| Birim | Tutar |' in md and '| Satış | 45,60 |' in md, md
+    assert any('</table>\n\n| Birim | Tutar |' in read(f) for f in Path(files[1], "bolumler").glob("*.md"))
+    left, right = json.loads(read(files[2][:-3] + ".rapor.json"))["tables"]
+    assert left["merged_cells"] == [{"row": 1, "column": 1, "rowspan": 1, "colspan": 2}]
+    assert "merged_cells" not in right
+
+
+def test_beside_filter(tmp):
+    """Süzgeçler aynı yükseklikteki iki tabloya ayrı uygulanır."""
+    def page(p, n):
+        beside_grid(p, 50, 130, [("Gider", "TL"), ("Kira", "750"), ("Ulaşım", "32")])
+        beside_grid(p, 330, 130, [("Gelir", "TL"), ("Bilet", "215"), ("Satış", "91")])
+    files = draw_pdf(tmp, "suzgec", 1, page)
+    _, md = converted(files, "--tables", "--drop", "Kira", "--keep", "215")
+    assert "Kira" not in md and "750" not in md and "Ulaşım 32" in md, md
+    assert "| Gelir | TL |" in md and "| Bilet | 215 |" in md and md.count("91") == 1, md
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert report["counts"]["tables"] == 1 and report["table_fallback_pages"] == [1]
+    assert [d["t"] for d in report["dropped"]] == ["Kira 750"]
+    _, md = converted(files, "--tables", "--drop", "Kira", "--keep", "750")
+    assert "| Kira | 750 |" in md and "| Bilet | 215 |" in md, md
+
+
+def test_beside_damaged_grid(tmp):
+    """Yarım çizgili tablonun metni korunur, yanındaki sağlam tablo aktarılır."""
+    def page(p, n):
+        beside_grid(p, 50, 120, [("Mal", "Fiyat"), ("Çanta", "128")], divider=15)
+        beside_grid(p, 330, 120, [("Şube", "Kod"), ("İzmir", "35")])
+    files = draw_pdf(tmp, "eksik", 1, page)
+    out, md = converted(files, "--tables")
+    assert "ayrılamadı" in out and "Mal Fiyat" in md and "Çanta 128" in md, (out, md)
+    assert "| Şube | Kod |" in md and "| İzmir | 35 |" in md, md
+    assert all(md.count(s) == 1 for s in ("Mal", "Fiyat", "Çanta", "128", "Şube", "Kod", "İzmir", "35")), md
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert report["counts"]["tables"] == 1 and report["table_fallback_pages"] == [1]
+
+
+def test_beside_fallback_columns(tmp):
+    """Düz metne dönen çok sütunlu kısımda okuma sırası uyarısı korunur."""
+    def page(p, n):
+        rows = [("Birinci sütun", "İkinci sütun")] * 6
+        beside_grid(p, 50, 120, rows, divider=15)
+        beside_grid(p, 330, 120, [("Belge", "Kod"), ("Senet", "841")])
+    files = draw_pdf(tmp, "sutunlar", 1, page)
+    _, md = converted(files, "--tables")
+    report = json.loads(read(files[2][:-3] + ".rapor.json"))
+    assert report["multicolumn_pages"] == report["table_fallback_pages"] == [1], report
+    assert md.count("Birinci sütun") == 6 and "| Senet | 841 |" in md, md
+
+
+def test_beside_stacked(tmp):
+    """Uzun tablo tamamlanmadan yan tablo başlamaz. İki sıranın arasındaki açıklama yerinde kalır."""
+    def page(p, n):
+        beside_grid(p, 50, 110, [("Bölge", "Kod"), ("Güney", "19"), ("Doğu", "23")])
+        beside_grid(p, 330, 110, [("Depo", "Adet"), ("Merkez", "37")])
+        put(p, 50, 230, "İkinci dönem.")
+        beside_grid(p, 50, 260, [("Ürün", "Tür"), ("Elma", "A")])
+        beside_grid(p, 330, 260, [("Birim", "Stok"), ("Çuval", "71"), ("Kasa", "84")])
+        put(p, 50, 390, "Sayım bitti.")
+    files = draw_pdf(tmp, "siralar", 1, page)
+    _, md = converted(files, "--tables")
+    assert md.count("| --- | --- |") == 4 and md.count("İkinci dönem.") == 1, md
+    assert md.index("| Doğu | 23 |") < md.index("| Merkez | 37 |") < md.index("İkinci dönem.") \
+        < md.index("| Elma | A |") < md.index("| Kasa | 84 |") < md.index("Sayım bitti."), md
+    exact(files)
+
+
+def test_beside_crossing(tmp):
+    """İki dış kenarı da kesen tek metin, iki tabloya birden yazılmaz veya kaybolmaz."""
+    def page(p, n):
+        beside_grid(p, 50, 100, [("Sefer", "Kod"), ("Kuzey", "16"), ("Batı", "")])
+        beside_grid(p, 240, 100, [("Bilet", "Tutar"), ("Toplu", "510"), ("", "84")])
+        put(p, 182, 180, "Sınırı geçen yazı")
+    files = draw_pdf(tmp, "kesisim", 1, page)
+    _, plain = converted(files)
+    out, md = converted(files, "--tables")
+    assert "ayrılamadı" in out and md == plain and md.count("Sınırı geçen yazı") == 1, (out, md)
+    assert json.loads(read(files[2][:-3] + ".rapor.json"))["counts"]["tables"] == 0
+
+
+def test_beside_note(tmp):
+    """Tabloların arasındaki not hiçbir hücreye ait değildir. Aynı satırdaki değerler kalır."""
+    def page(p, n):
+        beside_grid(p, 50, 100, [("Mal", "Adet"), ("Kutu", "12")])
+        put(p, 225, 150, "Yeni kayıt.")
+        beside_grid(p, 330, 100, [("Eşya", "Kod"), ("Karton", "36")])
+    files = draw_pdf(tmp, "notlar", 1, page)
+    _, md = converted(files, "--tables")
+    assert md.count("Yeni kayıt.") == 1 and "\n\nYeni kayıt.\n" in md, md
+    _, md = converted(files, "--tables", "--drop", "Yeni kayıt")
+    assert "Yeni kayıt" not in md and "| Kutu | 12 |" in md and "| Karton | 36 |" in md, md
+
+
+def test_beside_edge_numbers(tmp):
+    """Tablonun yanından ayrılan değerler sayfa numarasına benzese de üst/altbilgi sayılmaz."""
+    def page(p, n):
+        for y, amount in [(20, "327"), (730, "681")]:
+            beside_grid(p, 50, y, [("Kalem", "TL"), ("Kira", "750")])
+            put(p, 470, y + 50, amount)
+        put(p, 72, 280, "Dönem özeti.")
+    files = draw_pdf(tmp, "kenar", 1, page)
+    _, md = converted(files, "--tables")
+    assert md.count("327") == md.count("681") == 1, md
+    assert not json.loads(read(files[2][:-3] + ".rapor.json"))["dropped"]
+    _, md = converted(files, "--tables", "--drop", "^681$")
+    assert "681" not in md and "327" in md and md.count("| Kira | 750 |") == 2, md
+
+
+def test_beside_verify_order(tmp):
+    """PDF'te iki tablonun satırları iç içe. Konumlar özgün çıktıyı doğrular, tutar değişimini gizlemez."""
+    def page(p, n):
+        put(p, 42, 93, "Dönem başı.")
+        for x in (50, 330):
+            beside_grid(p, x, 135, [("", "")] * 3)
+        for i, row in enumerate([("Gider", "Tutar", "Gelir", "Tutar"), ("Kira", "752,13", "Bilet", "215,54"),
+                                 ("Ulaşım", "32,35", "Satış", "91,25")]):
+            for x, value in zip((58, 138, 338, 418), row):
+                put(p, x, 155 + 30 * i, value)
+        put(p, 42, 285, "Gün sonu.")
+    files = draw_pdf(tmp, "icice", 1, page)
+    _, md = converted(files, "--tables", "--page-markers")
+    left, right = [s for s in md.split("\n\n") if s.startswith("| ")]
+    assert md.count("<!-- s. 1 -->") == 1 and "32,35" in left and "215,54" in right, md
+    if shutil.which("pdftotext"):
+        exact(files)
+    else:
+        out = subprocess.run([sys.executable, SCRIPT, "verify", files[2], files[0]], capture_output=True, text=True)
+        assert "yerleşik motor" in out.stdout and "TAM EŞLEŞME" not in out.stdout, out
+    for pair in (("752,13", "725,13"), (left + "\n\n" + right, right + "\n\n" + left)):
+        out, code = replaced(files, pair)
+        assert code and "BAŞARISIZ" in out and "hücre düzeni" in out and "-bbox" not in out, out
+
+
+def test_beside_mixed_order(tmp):
+    """İlk sayfada ham sıra doğru. İkincide sözcük kutuları ilk sayfanın sırasını bozmadan uygulanır."""
+    def page(p, n):
+        put(p, 42, 93, f"Dönem başı {n}.")
+        pair = [(50, [("Kalem", "Tutar"), ("Kira", "750"), ("Ulaşım", "320")]),
+                (330, [("Gelir", "Adet"), ("Bilet", "215"), ("Satış", "194")])]
+        for x, rows in (pair if n == 1 else reversed(pair)):
+            beside_grid(p, x, 135, rows)
+        put(p, 42, 285, "Gün sonu.")
+    files = draw_pdf(tmp, "sira", 2, page)
+    _, md = converted(files, "--tables", "--page-markers")
+    assert md.count("| Satış | 194 |") == 2 and md.count("| Ulaşım | 320 |") == 2
+    assert [t["page"] for t in json.loads(read(files[2][:-3] + ".rapor.json"))["tables"]] == [1, 1, 2, 2]
+    if shutil.which("pdftotext"):
+        exact(files)
+
+
+def test_beside_boxes_limits(tmp):
+    """Eksik, fazla, yer değiştirmiş veya tablodan taşmış sözcük kutularına güvenme."""
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    import pdf2md
+    def page(p, n):
+        beside_grid(p, 330, 100, [("Ad", "Kod"), ("Çay", "48")])
+        beside_grid(p, 50, 100, [("Mal", "Adet"), ("Kutu", "73")])
+    pdf, _, _ = draw_pdf(tmp, "kutular", 1, page)
+    with pdf2md.Document(pdf) as doc:
+        sheet = doc.page(1, grids=True)
+    raw = "Ad Kod Çay 48 Mal Adet Kutu 73"
+    words = [f'<word xMin="{x}" yMin="{y}" xMax="{x + 28}" yMax="{y + 10}">{word}</word>'
+             for x, y, word in zip((338, 418, 338, 418, 58, 138, 58, 138), (110, 110, 140, 140) * 2, raw.split())]
+    def boxes(lines, code=0):
+        result = subprocess.CompletedProcess([], code, '<page width="595">' + "".join(lines) + "</page>")
+        with patch.object(pdf2md.subprocess, "run", return_value=result):
+            return pdf2md.beside_table_text(pdf, sheet, raw, 2)
+    assert boxes(words).split() == "Mal Adet Kutu 73 Ad Kod Çay 48".split()
+    assert boxes(words, 1) is None
+    for bad in (words[:-1], words * 2, words[::-1], [words[0].replace('xMin="338"', 'xMin="325"'), *words[1:]]):
+        assert boxes(bad) is None
+
+
 def test_vector_merge_mixed(tmp):
     """Önce HTML sonra normal Markdown. Filtre yalnız ilk tablonun biçimini etkiler."""
     def page(p, n):
