@@ -70,19 +70,32 @@ def _bands(runs):
     return bands
 
 
-def _edges(runs, bands, cross, tolerance):
+def _edges(runs, bands, cross, tolerance, deskewed):
     """Her çizginin hangi hücre kenarlarını baştan sona kapladığını bul."""
     axis = {p: i for i, (a, b) in enumerate(bands) for p in range(a, b + 1)}
     ends = {p: i for i, (a, b) in enumerate(cross) for p in range(a - tolerance, b + tolerance + 1)}
     edges = [[False] * (len(cross) - 1) for _ in bands]
+    partial = []
     for at, start, end in runs:
         # Bir kenar yalnız başka bir çizginin üzerinde başlayıp bitebilir.
         if start not in ends or end not in ends or ends[start] >= ends[end]:
-            return None
+            if not deskewed:
+                return None
+            partial.append((axis[at], start, end))
+            continue
         for i in range(ends[start], ends[end]):
             edges[axis[at]][i] = True
     if not all(edges[0]) or not all(edges[-1]):
         return None
+    # Dönüşte çizginin kenarında kesik gölgeler oluşur. Yalnız aynı
+    # banttaki tam kenarların karşıladığı izleri kabul et. Eksik kenara
+    # taşan bir parça olursa hücreleri birleştirmek güvenli değildir.
+    for band, start, end in partial:
+        if start < cross[0][0] - tolerance or end > cross[-1][1] + tolerance:
+            return None
+        for i, present in enumerate(edges[band]):
+            if not present and start < cross[i + 1][0] - tolerance and end > cross[i][1] + tolerance:
+                return None
     return edges
 
 
@@ -105,13 +118,15 @@ def _broken(mask, step, stride, bands, cross, edges, other, tolerance):
     return False
 
 
-def _interrupted(mask, width, xbands, ybands):
+def _interrupted(mask, width, xbands, ybands, deskewed):
     """Tek satırda kalan kopuk çizgi bile başka bir sütuna işaret edebilir."""
+    # Döndürme sırasında çizginin hemen yanında bir piksel gölge kalabilir.
+    fringe = 1 if deskewed else 0
     for bands, cross, step, stride in ((xbands, ybands, 1, width), (ybands, xbands, width, 1)):
         intervals = [(a + 1, b, b" " * max(3, (b - a) // 4 + 1))
                      for (_, a), (b, _) in zip(cross, cross[1:])]
         for (_, end), (begin, _) in zip(bands, bands[1:]):
-            for pos in range(end + 1, begin):
+            for pos in range(end + 1 + fringe, begin - fringe):
                 offset = pos * step
                 previous = False
                 for start, stop, gap in intervals:
@@ -128,7 +143,7 @@ def _interrupted(mask, width, xbands, ybands):
     return False
 
 
-def grid_candidates(pixels, width, height, dpi):
+def grid_candidates(pixels, width, height, dpi, *, deskewed=False):
     """Aday yoksa None, sınırlar belirsizse [], aksi halde okuma sırasıyla Grid listesi döner."""
     minimum = max(8, dpi // 6)  # yaklaşık 12 punto
     thickness = max(3, dpi // 24)
@@ -158,14 +173,14 @@ def grid_candidates(pixels, width, height, dpi):
         if any(xs[0] <= g.xs[-1] and g.xs[0] <= xs[-1] and ys[0] <= g.ys[-1] and g.ys[0] <= ys[-1]
                for g in grids):
             return []
-        h = _edges(horizontal, ybands, xbands, tolerance)
-        v = _edges(vertical, xbands, ybands, tolerance)
+        h = _edges(horizontal, ybands, xbands, tolerance, deskewed)
+        v = _edges(vertical, xbands, ybands, tolerance, deskewed)
         if h is None or v is None:
             return []
         spans = _grid_spans(h, v)
         if (spans is None or _broken(mask, width, 1, ybands, xbands, h, v, tolerance)
                 or _broken(mask, 1, width, xbands, ybands, v, h, tolerance)
-                or _interrupted(mask, width, xbands, ybands)):
+                or _interrupted(mask, width, xbands, ybands, deskewed)):
             return []
         grids.append(Grid(xs, ys, spans))
     # Tarama üst kenarları birkaç piksel kaydırabilir. Her sırayı ilk tabloya

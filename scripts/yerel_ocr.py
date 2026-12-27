@@ -40,6 +40,8 @@ class PageText:
     read_numbers: Callable[[list[ScannedTable]], tuple[dict, ...]] | None = None
     # Sayfalar arası hizayı karşılaştırmak için görüntüyü saklamadan boyutunu taşı.
     raster: tuple[int, int, int] | None = None  # genişlik, yükseklik (piksel), dpi
+    borderless: bool = False
+    enhancement: dict | None = None
 
 
 def _run(command, label, image=None, *, timeout=None):
@@ -132,8 +134,8 @@ def _cell_image(pixels, width, dpi, bounds, box):
     return f"P5\n{right - left} {bottom - top}\n255\n".encode("ascii") + crop
 
 
-def _check_numbers(read_cell, tables):
-    """Bütün tablolar aynı sayfa bütçesini paylaşır. İkinci okuma ilk metni değiştirmez."""
+def _check_numbers(read_cell, tables, *, fix=False):
+    """Önce ikinci okumaları tamamla. Ek kontroller de aynı sayfa bütçesini paylaşır."""
     deadline = time.monotonic() + _CHECK_SECONDS
     targets = sorted(((r, c) not in table.uncertain, index, r, c)
                      for index, table in enumerate(tables) for r, c in table.boxes
@@ -159,6 +161,23 @@ def _check_numbers(read_cell, tables):
             check["status"] = "match"
         else:
             check.update(status="different", first=first, second=second)
+    if fix and len(targets) < _MAX_CHECKS:
+        from sayi_ocr import correct_integers
+
+        budget = _MAX_CHECKS - len(targets)
+
+        def read_digits(bounds, box, timeout, *, word=False):
+            nonlocal budget
+            timeout = min(timeout, deadline - time.monotonic(), 3)
+            if not budget or timeout <= 0:
+                return ""
+            budget -= 1
+            try:
+                return read_cell(bounds, box, timeout, mode="word" if word else "digits").strip()
+            except OcrError:
+                return ""
+
+        correct_integers(tables, checks, read_digits, deadline)
     return tuple(sorted(checks, key=lambda check: (check.get("table", 1), check["row"], check["column"])))
 
 
@@ -231,7 +250,7 @@ def _region(word, grids):
     return None if beside else 2 * above
 
 
-def _positioned(tsv, grids, pixels, width, dpi, *, read_cell=None):
+def _positioned(tsv, grids, pixels, width, dpi, *, read_cell=None, fix=False):
     lines = _words(tsv, width, len(pixels) // width)
     if not lines:
         return None
@@ -255,30 +274,47 @@ def _positioned(tsv, grids, pixels, width, dpi, *, read_cell=None):
             # İki tablo arasında alt tablonun başlığı üst tablonun notundan önce okunmuş olabilir.
             groups = sorted(groups, key=lambda words: min(w[1] for w in words))
         text.extend(" ".join(word[4] for word in words) for words in groups)
-    checks = partial(_check_numbers, read_cell) if read_cell is not None else None
+    checks = partial(_check_numbers, read_cell, fix=fix) if read_cell is not None else None
     return PageText(text, True, tuple(tables), checks, (width, len(pixels) // width, dpi))
 
 
-def _read_page(page, exe, lang, label, tables, *, check_numbers=False):
+def _read_page(page, exe, lang, label, tables, *, check_numbers=False, fix=False, enhance=False, borderless=False):
     dpi, width, height, pixels = _render(page)
-    grids = grid_candidates(pixels, width, height, dpi) if tables else None
+    enhancement = None
+    if enhance:
+        from tarama_duzelt import improve_scan
+        width, height, pixels, enhancement = improve_scan(dpi, width, height, pixels)
+    deskewed = bool(enhancement and enhancement["rotation_degrees"])
+    grids = grid_candidates(pixels, width, height, dpi, deskewed=deskewed) if tables else None
     image = f"P5\n{width} {height}\n255\n".encode("ascii") + pixels
     command = [exe, "stdin", "stdout", "-l", lang, "--dpi", str(dpi)]
-    if grids:
-        def read_cell(bounds, box, timeout):
-            pgm = _cell_image(pixels, width, dpi, bounds, box)
-            return _run(command + ["--psm", "6"], label, pgm, timeout=timeout)
-
+    infer = borderless and grids is None
+    if grids or infer:
         # Dil verisinin yanında ayrıca bir configs/tsv dosyası gerekmesin.
         tsv = _run(command + ["-c", "tessedit_create_tsv=1"], label, image)
-        positioned = _positioned(tsv, grids, pixels, width, dpi, read_cell=read_cell if check_numbers else None)
+        if infer:
+            from cizgisiz import scan_grids
+            words = _words(tsv, width, height)
+            grids = (scan_grids(words, width, height) or None) if words else None
+    if grids:
+        def read_cell(bounds, box, timeout, *, mode="line"):
+            pgm = _cell_image(pixels, width, dpi, bounds, box)
+            options = ["--psm", {"line": "6", "digits": "7", "word": "8"}[mode]]
+            if mode == "digits":
+                options.extend(["-c", "tessedit_char_whitelist=0123456789"])
+            return _run(command + options, label, pgm, timeout=timeout)
+
+        positioned = _positioned(tsv, grids, pixels, width, dpi, read_cell=read_cell if check_numbers else None, fix=fix)
         if positioned is not None:
+            positioned.borderless = infer
+            positioned.enhancement = enhancement
             return positioned
     text = _run(command, label, image)
-    return PageText([line.strip() for line in text.splitlines() if line.strip()], candidate=grids is not None)
+    return PageText([line.strip() for line in text.splitlines() if line.strip()], candidate=grids is not None,
+                    enhancement=enhancement)
 
 
-def recognize(path, numbers, lang, *, tables=False, check_numbers=False):
+def recognize(path, numbers, lang, *, tables=False, check_numbers=False, fix=False, enhance=False, borderless=False):
     """1'den başlayan sayfa numaraları için sırayla (numara, PageText) üretir."""
     if not numbers:
         return
@@ -291,7 +327,8 @@ def recognize(path, numbers, lang, *, tables=False, check_numbers=False):
                 if not 1 <= number <= len(doc):
                     raise ValueError("sayfa numarası belgenin dışında")
                 with closing(doc[number - 1]) as page:
-                    result = _read_page(page, exe, lang, label, tables, check_numbers=check_numbers)
+                    result = _read_page(page, exe, lang, label, tables, check_numbers=check_numbers,
+                                        fix=fix, enhance=enhance, borderless=borderless)
                 yield number, result
     except (OSError, ValueError, pdfium.PdfiumError) as exc:
         raise OcrError(f"{label}: PDF okunamadı: {exc}") from exc

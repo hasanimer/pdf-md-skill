@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pypdfium2>=5,!=5.5.0,<6"]
+# dependencies = ["pypdfium2>=5,!=5.5.0,<6", "Pillow>=10.4,<13", "XlsxWriter>=3.2,<4"]
 # ///
 """PDF'leri yapısal Markdown'a çevirir. Taranmış sayfalar için convert --ocr kullanılabilir.
 
@@ -13,6 +13,7 @@ Alt komutlar:
 """
 import argparse, collections, concurrent.futures, html, itertools, json, os, re, shutil, statistics, subprocess, sys, tempfile
 import bisect, hashlib, unicodedata
+from functools import partial
 
 from karsilastir import BULLET_CHARS, LIGATURES, SCRIPT_DIGITS, clean, compare, is_pua, md_plain, restore_colons
 from pdfmotor import Document, PdfError, _grid_cells, has_eof
@@ -246,7 +247,7 @@ def table_regions(page):
     return ordered
 
 
-def table_rows(page, join_tables=False):
+def table_rows(page, join_tables=False, *, export=False):
     """Görsel satırları oluşturmadan önce yan yana tabloların parçalarını ayır."""
     regions = table_regions(page)
     groups, outside, blocked = [[] for _ in regions], [], set()
@@ -268,7 +269,7 @@ def table_rows(page, join_tables=False):
             outside.extend(pieces)
         elif pieces:
             local, columns = page_rows(pieces)
-            table = ruled_table(page, local, *grid, join_tables=join_tables) if grid else None
+            table = ruled_table(page, local, *grid, join_tables=join_tables, export=export) if grid else None
             uncertain |= columns and table is None
             blocks.append((top, local, table))
     plain, multicol = page_rows(outside)
@@ -281,7 +282,7 @@ def table_rows(page, join_tables=False):
     return rows, multicol or uncertain, tables
 
 
-def read_pages(path, first, last, tables=False, join_tables=False):
+def read_pages(path, first, last, tables=False, join_tables=False, *, borderless=False, columns=False, export=False):
     """Sayfaların satırları ve özellikleri: [(satırlar, {no, rotated, multicol, images, hidden})]."""
     out = []
     with Document(path) as doc:
@@ -290,10 +291,41 @@ def read_pages(path, first, last, tables=False, join_tables=False):
                     "hidden": page.hidden, "broken": page.broken}
             if page.grids:
                 info["grids"] = page.grids
-                rows, info["multicol"], info["tables"] = table_rows(page, join_tables)
+                rows, info["multicol"], info["tables"] = table_rows(page, join_tables, export=export)
             else:
                 rows, info["multicol"] = page_rows(page.pieces)
+            # Eksik çizgileri çizgisiz tablo sayma. Sağlam çizgili tabloların
+            # önünde veya arkasındaki bağımsız listeleri de aynı geçişte işle.
+            clear = not page.broken and not page.rotated and len(info.get("tables", ())) == page.grids
+            if borderless and rows and clear:
+                from cizgisiz import text_grids
+                tables = info.setdefault("tables", [])
+                for start, end, xs, ys in text_grids(rows, page.grid_bounds):
+                    table = ruled_table(page, rows[start:end], xs, ys, {}, export=export)
+                    if table:
+                        rows[start]["borderless"] = True
+                        tables.append((start, end, *table))
+                if len(tables) > page.grids:
+                    tables.sort(key=lambda t: t[0])
+                    info["grids"] = len(tables)
+            if columns and rows and not page.broken:
+                # Tamamlanamayan bir çizim veya kenardaki dikey yazı sütunların ayrılmasını engellemez.
+                from sutunlar import order_columns
+                rows, count = order_columns(rows, info.setdefault("tables", []), page.grid_bounds)
+                if count:
+                    info["columns"] = count
             lines = [build_line(r, page.number, page.height) for r in rows]
+            if info.get("columns"):
+                for ln, row in zip(lines, rows):
+                    if "column" in row:
+                        ln["column"] = (page.number, row["column"])
+            if borderless:
+                for start, end, *_ in info.get("tables", ()):
+                    if not rows[start].get("borderless"):
+                        continue
+                    lines[start]["borderless"] = True
+                    for ln in lines[start:end]:
+                        ln["in_grid"] = True
             if page.grids:
                 for ln in lines:
                     # Aynı yükseklikteki not da ayrı satır oldu. Tek başına kalan tutarı sayfa numarası sanma.
@@ -303,13 +335,13 @@ def read_pages(path, first, last, tables=False, join_tables=False):
     return out
 
 
-def extract(path, first, last, tables=False, join_tables=False):
+def extract(path, first, last, tables=False, join_tables=False, **options):
     span, workers = last - first + 1, min(8, os.cpu_count() or 1)
     if span < 150 or workers < 2:
-        return read_pages(path, first, last, tables, join_tables)
+        return read_pages(path, first, last, tables, join_tables, **options)
     starts = range(first, last + 1, 50)         # uzun belge: sayfalar çekirdeklere dağıtılır
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
-        parts = pool.map(read_pages, itertools.repeat(path), starts, (min(s + 49, last) for s in starts),
+        parts = pool.map(partial(read_pages, **options), itertools.repeat(path), starts, (min(s + 49, last) for s in starts),
                          itertools.repeat(tables), itertools.repeat(join_tables))
         return [page for part in parts for page in part]
 
@@ -877,9 +909,10 @@ def markdown_table(cells):
     return "\n".join(rows)
 
 
-def ruled_table(page, rows, xs, ys, spans, *, join_tables=False):
+def ruled_table(page, rows, xs, ys, spans, *, join_tables=False, export=False):
     """Metni yalnız görünen kenarlara göre ayır. Birleşimde her parça sol üst hücreye yazılır."""
     cells, owners = _grid_cells(len(ys) - 1, len(xs) - 1, spans)
+    plain = [row.copy() for row in cells] if export else None
     top, bottom = ys[0] <= 0.15 * page.height, ys[-1] >= 0.85 * page.height
     candidate = (join_tables and (top or bottom) and page.grids == 1 and not page.broken
                  and page.hidden <= 0.5 and not page.rotated)
@@ -902,6 +935,8 @@ def ruled_table(page, rows, xs, ys, spans, *, join_tables=False):
             pieces[r, col].append(piece)
         for (r, col), group in pieces.items():
             line = build_line({**row, "pieces": group}, page.number, page.height, cell=True)
+            if plain is not None:
+                plain[r][col] = (plain[r][col] + " " + line["text"]).strip()
             text = render(line["spans"], False, False, html_cell=bool(spans))
             if text:
                 cells[r][col] = (cells[r][col] + " " + text).strip()
@@ -916,7 +951,7 @@ def ruled_table(page, rows, xs, ys, spans, *, join_tables=False):
         edge = table_edge(html_cells, spans, (page.width, page.height, *xs), top, bottom, text)
         if edge:
             edge["header_end"] = ys[1]
-    return text, table_layout(cells, spans) if spans else {}, edge
+    return text, table_layout(cells, spans) if spans else {}, edge, plain
 
 
 def table_edge(cells, spans, bounds, top, bottom, text):
@@ -941,14 +976,18 @@ def table_lines(pages, info, keep_rx, drop_rx):
     replacements, fallback = {}, []
     for lines, meta in zip(pages, info):
         used = 0
-        for start, end, text, layout, edge in meta.get("tables", ()):
+        for start, end, text, layout, edge, plain in meta.get("tables", ()):
             group = lines[start:end]
             if any(any(rx.search(ln["text"]) for rx in drop_rx) and not any(rx.search(ln["text"]) for rx in keep_rx)
                    for ln in group):
                 continue
             first = standalone(meta["no"], "table", text)
             first["block"]["layout"] = layout
-            if edge and not any(rx.search(ln["text"]) for ln in group if ln["base"] < edge["header_end"]
+            if plain is not None:
+                first["block"]["exports"] = [(plain, layout)]
+            if group[0].get("borderless"):
+                first["block"]["borderless"] = True
+            if edge and meta["grids"] == 1 and not any(rx.search(ln["text"]) for ln in group if ln["base"] < edge["header_end"]
                                 for rx in keep_rx):
                 first["block"]["edge"] = edge
             replacements[id(group[0])] = first
@@ -998,7 +1037,14 @@ def joined_table(group, markers, as_html):
     if as_html:
         layout.update(rows=offset + 1, columns=group[0]["edge"]["columns"], merged_cells=spans)
         rows.append("</table>")
-    return {**group[0], "text": "\n".join(rows), "last": group[-1]["page"], "layout": layout}
+    result = {**group[0], "text": "\n".join(rows), "last": group[-1]["page"], "layout": layout}
+    if "exports" in result:
+        # Her parça tek bir tablo içerir. Çıktıda sayfa yorumları ve yinelenen başlıklar olmaz.
+        cells = list(group[0]["exports"][0][0])
+        for part in group[1:]:
+            cells.extend(part["exports"][0][0][1:])
+        result["exports"] = [(cells, layout)]
+    return result
 
 
 def join_table_pages(blocks, markers):
@@ -1062,7 +1108,7 @@ def scanned_table_text(table):
 
 def scanned_edge(result, block, keep_rx):
     """Yalnız tek tablodan oluşan, başlığı güvenle okunmuş bir taramayı birleştir."""
-    if len(result.tables) != 1 or not result.raster:
+    if len(result.tables) != 1 or not result.raster or result.borderless:
         return None
     table, = result.tables
     width, height, dpi = result.raster
@@ -1097,11 +1143,14 @@ def ocr_content(result, native, keep_rx, drop_rx):
     for table in result.tables:
         if all(extra[table.start:table.end]):
             parts.append("  \n".join(filter(None, extra[start:table.start])))
-            parts.append(scanned_table_text(table))
+            parts.append(table)
             formatted.append(table)
             start = table.end
     parts.append("  \n".join(filter(None, extra[start:])))
-    return "\n\n".join(filter(None, parts)), formatted
+    checks = result.read_numbers(formatted) if formatted and result.read_numbers is not None else ()
+    # Sayı düzeltmesi açıksa Markdown ve dışa aktarımlar aynı hücrelerden üretilir.
+    text = "\n\n".join(p if isinstance(p, str) else scanned_table_text(p) for p in parts if p)
+    return text, formatted, checks
 
 
 def table_layout(cells, spans):
@@ -1119,10 +1168,13 @@ def add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback):
     additions = {}
     try:
         for number, result in recognize(args.pdf, scanned, args.ocr_lang or "tur", tables=args.tables,
-                                        check_numbers=args.ocr_check_numbers):
+                                        check_numbers=args.ocr_check_numbers, fix=args.ocr_fix_numbers,
+                                        enhance=args.enhance_scans, borderless=args.borderless_tables):
             index = number - info[0]["no"]
+            if result.enhancement is not None:
+                info[index]["enhancement"] = result.enhancement
             native = collections.Counter(" ".join(ln["text"].split()) for ln in pages[index])
-            text, formatted = ocr_content(result, native, keep_rx, drop_rx)
+            text, formatted, checks = ocr_content(result, native, keep_rx, drop_rx)
             if result.candidate and (not formatted or len(formatted) < len(result.tables)):
                 fallback.append(number)
             if text:
@@ -1134,8 +1186,11 @@ def add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback):
                     block["uncertain"] = [
                         {"page": number, **({"table": i} if len(formatted) > 1 else {}), "row": r + 1, "column": c + 1}
                         for i, t in enumerate(formatted, 1) for r, c in sorted(t.uncertain)]
-                    if result.read_numbers is not None:
-                        block["number_checks"] = result.read_numbers(formatted)
+                    block["number_checks"] = checks
+                    if args.export_tables:
+                        block["exports"] = [(t.cells, layout) for t, layout in zip(formatted, block["ocr_tables"])]
+                    if result.borderless:
+                        block["borderless"] = True
                     meta = info[index]
                     if (args.join_tables and not pages[index] and not meta.get("grids")
                             and not meta["rotated"] and not meta["broken"] and meta["hidden"] <= 0.5):
@@ -1182,7 +1237,8 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
     lines = without_edge_blanks(lines, hmap)
     rows = [ln for ln in lines if ln["text"]]
     after = {id(a): b for a, b in zip(rows, rows[1:])           # hemen altındaki satır
-             if a["page"] == b["page"] and b["base"] - a["base"] <= 1.5 * max(geo["leading"], a["size"])}
+             if a["page"] == b["page"] and a.get("column") == b.get("column")
+             and b["base"] - a["base"] <= 1.5 * max(geo["leading"], a["size"])}
 
     def flush():
         nonlocal cur
@@ -1270,6 +1326,9 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
                 blocks.append(ln["block"])
             prev = None
             continue
+        if prev and prev.get("column") != ln.get("column"):
+            flush()
+            prev = None
         level, mark, before = ln.get("lv", hmap.get(style_of(ln), 0)), ln.get("mark"), prev and prev.get("mark")
         if len(ln["text"]) > 200 and mark is None:
             level = 0
@@ -1585,6 +1644,30 @@ def valid_table_parts(report, excluded, ocr_count, groups):
                           and counts["tables"] == len(report.get("tables", [])) + ocr_count)
 
 
+def valid_page_options(report, in_range):
+    """Her sayfa tek bir sütun düzenine ve en fazla bir tarama işlemine sahip olabilir."""
+    for key in ("column_order", "scan_enhancements"):
+        records = report.get(key, [])
+        if not isinstance(records, list):
+            return False
+        previous = 0
+        for item in records:
+            if not isinstance(item, dict) or not in_range(item.get("page")) or item["page"] <= previous:
+                return False
+            previous = item["page"]
+            if key == "column_order":
+                if type(item.get("columns")) is not int or item["columns"] not in (2, 3):
+                    return False
+            else:
+                angle = item.get("rotation_degrees")
+                if (type(angle) not in (int, float) or not -5 <= angle <= 5
+                        or type(item.get("contrast_stretched")) is not bool):
+                    return False
+    pages = report.get("borderless_table_pages", [])
+    return (isinstance(pages, list) and all(map(in_range, pages)) and pages == sorted(set(pages))
+            and set(pages).issubset({t["page"] for t in report.get("tables", [])}.union(report.get("ocr_table_pages", []))))
+
+
 def valid_report(report):
     """Doğrulama ve eski çıktıları temizleme kararlarında kullanılan alanları denetle."""
     if not isinstance(report, dict) or not valid_digest(report.get("pdf_sha256")):
@@ -1624,6 +1707,8 @@ def valid_report(report):
     if not isinstance(scanned_tables, list) or not all(map(in_range, scanned_tables)) \
             or scanned_tables != sorted(set(scanned_tables)) or not set(scanned_tables).issubset(recognized):
         return False
+    if not valid_page_options(report, in_range):
+        return False
     table_pages = set(scanned_tables)
     groups = [b for b in ocr_blocks if "parts" in b]
     grouped = set(source_pages(groups))
@@ -1659,6 +1744,10 @@ def valid_report(report):
             if pos in seen:
                 return False
             seen.add(pos)
+            if "corrected" in cell or "support" in cell:
+                from sayi_ocr import valid_correction
+                if key != "ocr_number_checks" or not valid_correction(cell):
+                    return False
             if key == "ocr_number_checks":
                 if cell.get("status") == "different":
                     if (not all(isinstance(cell.get(k), str) and cell[k].strip() for k in ("first", "second"))
@@ -1687,6 +1776,42 @@ def valid_report(report):
                for ends in colons.values())
 
 
+def checked_exports(report, base):
+    """Dosya adlarını tablo sırasından türet. Eksik kayıtla denetimi atlama."""
+    exports = report.get("export_sha256", {})
+    records = report.get("table_exports", [])
+    files = report.get("files", [])
+    error = "rapor bozuk, tablo dosyalarının kayıtlarını denetle."
+    if (not isinstance(exports, dict) or not isinstance(records, list)
+            or not isinstance(files, list) or not all(isinstance(name, str) for name in files)
+            or not all(map(valid_digest, exports.values()))):
+        die(error)
+    listed = {name for name in files if name.endswith((".xlsx", ".csv"))}
+    if listed != set(exports) or ("export_sha256" in report) != ("table_exports" in report):
+        die(error)
+    if "table_exports" not in report:
+        return exports
+    if len(records) != report.get("counts", {}).get("tables") or bool(records) != bool(exports):
+        die(error)
+    workbook = base + ".xlsx"
+    expected = {workbook} if workbook in exports else set()
+    csv = len(exports) > len(expected)
+    for n, record in enumerate(records, 1):
+        filename = f"{base}-tablo-{n:03}.csv"
+        if (not isinstance(record, dict)
+                or not all(type(record.get(k)) is int for k in ("page", "last_page", "rows", "columns"))
+                or not report["first_page"] <= record["page"] <= record["last_page"] <= report["last_page"]
+                or min(record["rows"], record["columns"]) < 2 or type(record.get("ocr")) is not bool
+                or record.get("csv") != (filename if csv else None)
+                or record.get("sheet") != (f"Tablo {n:03}" if workbook in exports else None)):
+            die(error)
+        if csv:
+            expected.add(filename)
+    if set(exports) != expected:
+        die(error)
+    return exports
+
+
 def previous_report(outdir, base, current):
     """Aynı adlı iki PDF'in ana metni, raporu ve bölümleri birbirine karışmasın."""
     path = os.path.join(outdir, base + ".rapor.json")
@@ -1705,11 +1830,12 @@ def previous_report(outdir, base, current):
     if not isinstance(parts, dict) or any(not re.fullmatch(r"bolumler/[0-9]{2,}-[a-z0-9-]+\.md", name)
                                           or not valid_digest(value) for name, value in parts.items()):
         die(f"{path} içindeki bölüm kayıtları bozuk; başka bir klasör ver.")
-    expected = [base + ".md"] + (["00-icindekiler.md", *parts] if parts else [])
+    exports = checked_exports(report, base)
+    expected = [base + ".md", *exports] + (["00-icindekiler.md", *parts] if parts else [])
     if report.get("files") != sorted(expected):
         die(f"{path} içindeki dosya listesi tutarsız; başka bir klasör ver.")
-    if parts and report["pdf_sha256"] != current["pdf_sha256"]:
-        die(f"{path} içindeki bölümler PDF'in önceki sürümüne ait; başka bir klasör ver.")
+    if (parts or exports) and report["pdf_sha256"] != current["pdf_sha256"]:
+        die(f"{path} içindeki çıktılar PDF'in önceki sürümüne ait. Başka bir klasör ver.")
     return report
 
 
@@ -1737,11 +1863,31 @@ def check_output_paths(outdir, base, pdf):
         targets.add(target)
 
 
+def old_exports(outdir, base, previous, report):
+    """Yeni tablo dosyalarıyla çakışan kişisel dosyaları koru."""
+    before = previous.get("export_sha256", {})
+    fresh = report.get("export_sha256", {})
+    reserved = {os.path.realpath(os.path.join(outdir, base + suffix)).casefold() for suffix in (".md", ".rapor.json")}
+    stale = []
+    for name in sorted(before.keys() | fresh.keys()):
+        path = os.path.join(outdir, name)
+        if os.path.realpath(path).casefold() in reserved:
+            die(f"{path} başka bir çıktıyla çakışıyor, başka bir klasör ver.")
+        if not os.path.lexists(path):
+            continue
+        if name not in before or os.path.islink(path) or not os.path.isfile(path) or file_sha256(path) != before[name]:
+            die(f"{path} önceki tablo çıktısıyla eşleşmiyor, başka bir klasör ver.")
+        if name not in fresh:
+            stale.append(path)
+    return stale
+
+
 def clear_previous(outdir, base, report):
     """Tüm hedefleri taşımadan önce denetle. Yalnız değişmemiş eski bölümleri silmeye izin ver."""
     check_output_paths(outdir, base, report["pdf"])
     previous = previous_report(outdir, base, report)
     check_unchanged(os.path.join(outdir, base + ".md"), "md_sha256", previous, report)
+    stale = old_exports(outdir, base, previous, report)
     parts = previous.get("section_sha256", {})
     source, index = os.path.basename(report["pdf"]), "00-icindekiler.md"
     names = set(report["files"])
@@ -1750,7 +1896,7 @@ def clear_previous(outdir, base, report):
     if os.path.lexists(index_path) and not os.path.isfile(index_path):
         if index in fresh:
             die(f"çıktı yazılamadı: {index_path} normal bir dosya değil; başka bir klasör ver.")
-        return []
+        return stale
     try:
         with open(index_path, encoding="utf-8") as f:
             text = f.read()
@@ -1765,7 +1911,7 @@ def clear_previous(outdir, base, report):
         if index in fresh:
             die(f"{index_path} " + (f"`{owner}` için yazılmış" if owner else "bu betiğin çıktısı değil")
                 + "; başka bir klasör ver.")
-        return []
+        return stale
     # Bölmeden yeniden çalıştırmak da aynı adlı eski dizinle farklı bir ana metni yan yana bırakmamalı.
     if owner == source and base.casefold() != "00-icindekiler" and (not parts or os.path.islink(index_path)):
         die(f"{index_path} için geçerli bölüm raporu yok veya dosya bağlantı; başka bir klasör ver.")
@@ -1775,8 +1921,9 @@ def clear_previous(outdir, base, report):
     if os.path.islink(folder) or os.path.realpath(folder) != os.path.join(os.path.realpath(outdir), "bolumler"):
         if any(name.startswith("bolumler/") for name in names):
             die(f"{folder} bir bağlantı; başka bir klasör ver.")
-        return []
-    stale = [index_path] if parts and owner == source and index not in fresh and not os.path.islink(index_path) else []
+        return stale
+    if parts and owner == source and index not in fresh and not os.path.islink(index_path):
+        stale.append(index_path)
     for name in sorted(parts.keys() | {n for n in names if n.startswith("bolumler/")}):
         path = os.path.join(outdir, name)
         if not os.path.lexists(path):
@@ -1802,7 +1949,8 @@ def write_files(outdir, files, ready):
         tmp = staging(outdir)
         for name, text in files.items():
             os.makedirs(os.path.dirname(os.path.join(tmp, name)), exist_ok=True)
-            with open(os.path.join(tmp, name), "w", encoding="utf-8", errors="replace") as f:
+            options = {"mode": "wb"} if isinstance(text, bytes) else {"mode": "w", "encoding": "utf-8", "errors": "replace"}
+            with open(os.path.join(tmp, name), **options) as f:
                 f.write(text)
         stale = ready() or ()
         for i, name in enumerate(files):
@@ -1900,7 +2048,10 @@ def prepare(args, doc):
         overrides[parse_key(k)] = int(v)
     keep_rx, drop_rx = compile_all(args.keep, "--keep"), compile_all(args.drop, "--drop")
     pages, info = map(list, zip(*extract(args.pdf, first, last, getattr(args, "tables", False),
-                                         getattr(args, "join_tables", False))))
+                                         getattr(args, "join_tables", False),
+                                         borderless=getattr(args, "borderless_tables", False),
+                                         columns=getattr(args, "columns", False),
+                                         export=bool(getattr(args, "export_tables", None)))))
     tables, fallback = table_lines(pages, info, keep_rx, drop_rx)
     rotated = [(page["no"], text) for page in info for text in page["rotated"]]
     every = [ln for lines in pages for ln in lines]
@@ -1957,6 +2108,8 @@ def prepare(args, doc):
         scanned, kept = add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback)
     return {"npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
             "doubled": doubled(pages), "table_fallback": sorted(set(fallback)),
+            "columns": [{"page": p["no"], "columns": p["columns"]} for p in info if p.get("columns")],
+            "enhancements": [{"page": p["no"], **p["enhancement"]} for p in info if "enhancement" in p],
             "suspects": suspects, "multicol": [page["no"] for page in info if page["multicol"]], "imageonly": scanned,
             "blank": blank, "broken": [page["no"] for page in info if page["broken"]], "ocr": [page["no"] for page in info if page["hidden"] > 0.5], "body": body, "toc": toc,
             "hmap": {k: v for k, v in hmap.items() if v > 0}, "allmap": hmap, "stats": stats,
@@ -2114,21 +2267,32 @@ def warn_table_cells(report):
     if merged:
         print(f"Birleşik     : {merged} birleşik hücre HTML tablosunda. Sınırlarını PDF görüntüsünden denetle.")
     warn(report.get("ocr_low_confidence_cells"), "OCR güveni düşük", "ocr_low_confidence_cells")
-    if "ocr_number_checks" in report:
+    if "ocr_number_checks" in report and report.get("ocr_blocks"):
         checks = report["ocr_number_checks"]
         if not checks:
             print("Sayı kontrolü: Taranmış tablo içinde kontrol edilecek rakamlı hücre bulunamadı.")
             return
         matches = sum(c["status"] == "match" for c in checks)
+        corrected = [c for c in checks if "corrected" in c]
+        action = f"{len(corrected)} hücre ek okumalarla düzeltildi." if corrected else "İlk okuma korundu."
         print(f"Sayı kontrolü: {len(checks)} hücrenin {matches} tanesinde iki okuma aynı. "
-              "İlk okuma korundu. Değerleri PDF görüntüsünden denetle.")
+              f"{action} Değerleri PDF görüntüsünden denetle.")
+        warn(corrected, "sayı düzeltildi", "ocr_number_checks")
         for status, message in (("different", "iki OCR okuması farklı"), ("unreadable", "ikinci okuma yapılamadı"),
                                 ("skipped", "süre veya hücre sınırı nedeniyle ikinci okuma atlandı")):
             warn([c for c in checks if c["status"] == status], message, "ocr_number_checks")
 
 
 def cmd_convert(args):
-    if args.join_tables:
+    if args.advanced:
+        args.ocr_fix_numbers = args.enhance_scans = args.columns = args.borderless_tables = True
+        args.join_tables = args.page_markers = True
+        args.export_tables = args.export_tables or "both"
+    if args.ocr_fix_numbers:
+        args.ocr_check_numbers = True
+    if args.enhance_scans or args.ocr_fix_numbers:
+        args.ocr = True
+    if args.join_tables or args.ocr_fix_numbers or args.export_tables or args.borderless_tables:
         args.tables = True
     if args.ocr_lang is not None and not args.ocr:
         die("--ocr-lang için --ocr seçeneğini de ver.")
@@ -2190,6 +2354,12 @@ def cmd_convert(args):
                          "bookmarks": len(st["toc"])},
               "block_kinds": "".join("h" if b["level"] else "l" if b["li"] else b.get("kind", "p")[0] for b in blocks),
               "dropped": drops, "doubled": st["doubled"]}
+    if args.columns:
+        report["column_order"] = st["columns"]
+    if args.enhance_scans:
+        report["scan_enhancements"] = st["enhancements"]
+    if args.borderless_tables:
+        report["borderless_table_pages"] = sorted({b["page"] for b in blocks if b.get("borderless")})
     if args.ocr:
         report.update(ocr_lang=args.ocr_lang or "tur", ocr_blocks=ocr_blocks, page_markers=args.page_markers)
     if args.tables:
@@ -2212,6 +2382,16 @@ def cmd_convert(args):
     if nfiles:
         report["index_sha256"] = output_sha256(files["00-icindekiler.md"])
         report["section_sha256"] = {name: output_sha256(text) for name, text in files.items() if name.startswith("bolumler/")}
+    if args.export_tables:
+        from tablo_disa_aktar import export_tables
+        try:
+            exports, records = export_tables(base, blocks, args.export_tables, report)
+        except (ValueError, ImportError) as exc:
+            die(f"tablo çıktısı hazırlanamadı. {exc}")
+        files.update(exports)
+        report["files"] = sorted(files)
+        report["table_exports"] = records
+        report["export_sha256"] = {name: hashlib.sha256(data).hexdigest() for name, data in exports.items()}
     files[base + ".rapor.json"] = json.dumps(report, ensure_ascii=False)
 
     def ready():
@@ -2227,11 +2407,24 @@ def cmd_convert(args):
     size = os.path.getsize(md_path)
     by_kind = collections.Counter(d["k"] for d in drops)
     print(f"Yazıldı      : {md_path} ({size / 1e6:.1f} MB)")
+    if args.export_tables:
+        if exports:
+            print(f"Dışa aktarım : {len(records)} tablo, {len(exports)} dosya. Dosya adları raporda.")
+        else:
+            print("Dışa aktarım : tablo bulunamadığı için CSV veya Excel dosyası yazılmadı.")
     print(f"Sayfa aralığı: {st['first']}–{st['last']}")
     print("Başlıklar    : " + (", ".join(f"h{k}: {v}" for k, v in sorted(levels.items()) if k) or "yok")
           + f" | paragraf: {report['counts']['paragraphs']} | liste maddesi: {report['counts']['list_items']}"
           + f" | aralıktaki yer imi: {len(st['toc'])}")
     print(f"Başlık eşlemi: {report['heading_map']} | paragraf kipi: {mode}")
+    if st["columns"]:
+        print(f"Sütun sırası : s. {page_list([c['page'] for c in st['columns']])} soldan sağa okundu. Sırayı denetle.")
+    if st["enhancements"]:
+        enhanced = [c["page"] for c in st["enhancements"] if c["rotation_degrees"] or c["contrast_stretched"]]
+        if enhanced:
+            print(f"Tarama       : s. {page_list(enhanced)} eğim veya kontrast düzeltildi.")
+    if report.get("borderless_table_pages"):
+        print(f"Çizgisiz     : s. {page_list(report['borderless_table_pages'])} sütun sınırlarını denetle.")
     if args.tables:
         print(f"Tablo        : {report['counts']['tables']} Markdown tablosu")
         if scanned_tables:
@@ -2391,6 +2584,29 @@ def beside_table_text(pdf, page, original, count):
     for gap, group in zip(gaps, groups):
         lines.extend((" ".join(gap), " ".join(w for _, _, w in sorted(group, key=lambda item: item[:2]))))
     return "\n".join([*lines, " ".join(gaps[-1])])
+
+
+def column_order_match(pdf, raw, by_page, b, ignore, previous, columns, dehyphenate):
+    """Yeni sırayı yalnız kaynak sözcüklerin tümüyle ve değiştirilmemiş çıktıyla doğrula."""
+    from sutunlar import ordered_words
+
+    layout = []
+    with tempfile.TemporaryDirectory() as tmp, open_pdf(pdf) as doc:
+        visible = os.path.join(tmp, "gorunen.pdf")
+        source = visible if doc.save_visible(visible) else pdf
+        for page, original in raw:
+            text = original
+            if page in columns:
+                words = word_boxes(source, page, original.split())
+                text = ordered_words(words, columns[page])
+                if text is None or collections.Counter(text.split()) != collections.Counter(original.split()):
+                    return None
+            layout.append((page, text))
+    result = compare([layout], by_page, b, ignore, dehyphenate)
+    if (not result["diffs"] and not result["moved"] and not result["unfound"]
+            and result["a"] == previous["a"] and result["removed"] == previous["removed"]):
+        return result, "pdftotext -raw -bbox (sütun sırası)"
+    return None
 
 
 def table_order_match(pdf, raw, by_page, b, ignore, previous, tables=()):
@@ -2675,6 +2891,11 @@ def cmd_verify(args):
             die("eski raporda PDF özeti yok; convert'i yeni bir klasörde yeniden çalıştır.")
         if not valid_report(report):
             die(f"rapor bozuk: {report_path}; convert'i yeniden çalıştır.")
+        base = os.path.splitext(os.path.basename(args.md))[0]
+        for name, digest in checked_exports(report, base).items():
+            path = os.path.join(os.path.dirname(args.md), name)
+            if os.path.islink(path) or not os.path.isfile(path) or file_sha256(path) != digest:
+                die(f"tablo dosyası eksik veya değişmiş. {path}")
         if report["pages"] != npages:
             die(f"bu Markdown {report['pages']} sayfalık bir PDF'ten üretilmiş, verilen PDF {npages} sayfa; dosyaları denetle.")
         if report["pdf_sha256"] != pdf_sha256(args.pdf):
@@ -2685,7 +2906,8 @@ def cmd_verify(args):
     for d in dropped + report.get("doubled", []):
         by_page[d["p"]].append(d)
     recognized = report.get("ocr_blocks", [])
-    original_tables = report.get("tables") and report.get("md_sha256") == output_sha256(md)
+    columns = {item["page"]: item["columns"] for item in report.get("column_order", [])}
+    original = (columns or report.get("tables")) and report.get("md_sha256") == output_sha256(md)
     md = without_ocr(md, recognized, report.get("page_markers", False), report.get("ocr_tables", ()))
     tables = report.get("tables", [])
     md, table_changed = flatten_tables(md, tables, report.get("page_markers", False))
@@ -2693,9 +2915,13 @@ def cmd_verify(args):
     b = clean(plain, ignore)
     orders, engine = reference_pages(args.pdf, first, last)
     r = compare(orders, by_page, b, ignore, report.get("dehyphenate", False), foreign)
+    if engine and original and columns and not table_changed and (r["diffs"] or r["moved"]):
+        layout = column_order_match(args.pdf, orders[0], by_page, b, ignore, r, columns, report["dehyphenate"])
+        if layout is not None:
+            r, engine = layout
     gone, new = changed_numbers(r["moved"], orders[0], by_page, plain)
     table_pages = [part for t in tables for part in t.get("parts", [t])]
-    if (engine and original_tables and not table_changed and not gone and not new
+    if (engine and original and tables and not table_changed and not gone and not new
             and r["moved"] and not r["diffs"] and not r["unfound"]
             and {m["page"] for m in r["moved"]} <= {t["page"] for t in table_pages}):
         layout = table_order_match(args.pdf, orders[0], by_page, b, ignore, r, table_pages)
@@ -2811,6 +3037,8 @@ def cmd_verify(args):
           "boşlukları ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez.")
     if report.get("tables"):
         print("Not: tablodaki değerlerin doğru hücrelere yerleştiğini PDF görüntüsünden denetle.")
+    if columns:
+        print(f"Not: s. {page_list(sorted(columns))} sütun geçişlerini ve dipnotların sırasını görüntüden denetle.")
     sys.exit(0 if verdict.startswith(("TAM", "KABUL")) else 1)
 
 
@@ -2848,6 +3076,14 @@ def main():
                         "Taranmış tablolar için --ocr da ekle")
     c.add_argument("--ocr-check-numbers", action="store_true",
                    help="--ocr --tables veya --ocr --join-tables ile rakam içeren hücreleri yeniden oku ve farkları bildir")
+    c.add_argument("--ocr-fix-numbers", action="store_true",
+                   help="OCR ve sayı kontrolünü aç, adet sütunundaki belirli okuma hatalarını ek okumalarla düzelt")
+    c.add_argument("--enhance-scans", action="store_true", help="OCR öncesinde hafif eğimi ve zayıf kontrastı düzelt")
+    c.add_argument("--borderless-tables", action="store_true", help="hizalı sayısal sütunlardan çizgisiz tablo çıkar")
+    c.add_argument("--columns", action="store_true", help="metin sütunlarını soldan sağa, sütun içinde yukarıdan aşağı oku")
+    c.add_argument("--export-tables", choices=["csv", "xlsx", "both"], help="tabloları CSV, Excel veya her iki biçimde yaz")
+    c.add_argument("--advanced", action="store_true",
+                   help="beş özelliği birlikte aç. Sayı düzeltmesi, devam tabloları ve sayfa işaretleri de etkinleşir")
     c.add_argument("--title", help="ön maddeye yazılacak başlık")
     c.set_defaults(fn=cmd_convert)
     v = sub.add_parser("verify", help="çıktıyı PDF metniyle karşılaştır")

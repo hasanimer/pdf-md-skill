@@ -1,6 +1,9 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pymupdf>=1.24.3,<2", "pypdfium2>=5,!=5.5.0,<6"]
+# dependencies = [
+#   "pymupdf>=1.24.3,<2", "pypdfium2>=5,!=5.5.0,<6",
+#   "Pillow>=10.4,<13", "XlsxWriter>=3.2,<4", "openpyxl>=3.1,<4",
+# ]
 # ///
 """pdf2md.py için uçtan uca testler. Örnek PDF'leri kendisi üretir.
 
@@ -3005,7 +3008,8 @@ def test_local_ocr_pure(tmp):
     sample = yerel_ocr.PageText(["Tutar 1250 TL"])
     with patch.object(sys, "argv", argv), patch.object(yerel_ocr, "recognize", return_value=[(2, sample)]) as mock:
         pdf2md.main()
-        mock.assert_called_once_with(pdf, [2], "tur", tables=False, check_numbers=False)
+        mock.assert_called_once_with(pdf, [2], "tur", tables=False, check_numbers=False,
+                                     fix=False, enhance=False, borderless=False)
     check = run("verify", md, pdf, ok=False)
     assert "GÖRSEL KONTROL GEREKLİ" in check and "TAM EŞLEŞME" not in check, check
     check, code = replaced(files, (read(md).split("\n\n")[-1], ""))
@@ -3042,7 +3046,8 @@ def test_local_ocr_short_text(tmp):
     with patch.object(sys, "argv", [SCRIPT, "convert", pdf, out, "--ocr"]), \
             patch.object(yerel_ocr, "recognize", return_value=[(2, sample)]) as mock:
         pdf2md.main()
-        mock.assert_called_once_with(pdf, [2], "tur", tables=False, check_numbers=False)
+        mock.assert_called_once_with(pdf, [2], "tur", tables=False, check_numbers=False,
+                                     fix=False, enhance=False, borderless=False)
     assert "EVET" in read(md) and "Tutar 1250 TL" in read(md)
 
 
@@ -4394,21 +4399,25 @@ def test_verify_wrong_pdf(tmp):
     assert "3 sayfalık bir PDF'ten üretilmiş" in run("verify", files[2], other[0], ok=False)
 
 
-def run_test(name):
+def run_test(test):
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            globals()[name](tmp)
+            test(tmp)
         except Exception:
-            return name, traceback.format_exc()
-    return name, None
+            return test.__name__, traceback.format_exc()
+    return test.__name__, None
 
 
 if __name__ == "__main__":
+    import test_bes_ozellik, test_cizgisiz, test_sayi_ocr, test_sutunlar, test_tablo_disa_aktar, test_tarama_duzelt
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     print("Doğrulama motoru: " + ("pdftotext" if shutil.which("pdftotext") else "yerleşik (pdftotext yok)"))
-    tests = [k for k in sorted(globals()) if k.startswith("test_") and any(a in k for a in sys.argv[1:] or [""])]
+    modules = [sys.modules[__name__], test_bes_ozellik, test_cizgisiz, test_sayi_ocr,
+               test_sutunlar, test_tablo_disa_aktar, test_tarama_duzelt]
+    tests = {k: fn for mod in modules for k, fn in sorted(vars(mod).items())
+             if k.startswith("test_") and callable(fn) and any(a in k for a in sys.argv[1:] or [""])}
     real_ocr = [name for name in tests if name.startswith("test_local_ocr_real")]
     if real_ocr and (not shutil.which("tesseract") or "tur" not in
             subprocess.run(["tesseract", "--list-langs"], capture_output=True, timeout=10).stdout.decode(errors="replace").splitlines()):
@@ -4416,8 +4425,8 @@ if __name__ == "__main__":
             print(f"ATLANDI {name} (Tesseract ve tur dil paketi gerekir)")
         real_ocr = []
     # Hücrelerin ikinci okuması süreyle sınırlı. Gerçek OCR testlerini diğer işlemlerle yarıştırma.
-    results = [run_test(name) for name in real_ocr]
-    others = [name for name in tests if not name.startswith("test_local_ocr_real")]
+    results = [run_test(tests[name]) for name in real_ocr]
+    others = [test for name, test in tests.items() if not name.startswith("test_local_ocr_real")]
     if others:
         with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
             results.extend(pool.map(run_test, others))

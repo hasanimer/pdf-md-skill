@@ -10,7 +10,7 @@
 
 Mevzuat, karar derlemesi, tez ve rapor gibi uzun Türkçe metinler için geliştirildi. Bilgisayarınızda, komut satırından çalışır; araç belgeyi hiçbir yere göndermez ([Claude Code ile kullanım](#claude-code-ile-isteğe-bağlı) bunun dışındadır).
 
-En iyi sonuç tek sütunlu, metin katmanlı belgelerde alınır. **`--ocr`** taranmış sayfalardaki yazıyı yerel Tesseract ile okur. **`--tables`** çizgili tablolarda boş ve birleşik hücreleri korur. İkisi de isteğe bağlıdır. Tarama hatalarını, başlıkları ve hücrelerin yerini PDF'ten denetleyin.
+En iyi sonuç tek sütunlu, metin katmanlı belgelerde alınır. **`--ocr`** taranmış sayfalardaki yazıyı yerel Tesseract ile okur. **`--tables`** çizgili tablolarda boş ve birleşik hücreleri korur. **[`--advanced`](#beş-gelişmiş-özellik)** çok sütunlu sayfalar, çizgisiz tablolar ve soluk taramalar için ek işlemleri açar, tabloları Excel ve CSV olarak da yazar. Hepsi isteğe bağlıdır. Tarama hatalarını, başlıkları ve hücrelerin yerini PDF'ten denetleyin.
 
 [Hızlı başlangıç](#hızlı-başlangıç) · [Fark raporu](#fark-raporu) · [Kurulum](#kurulum) · [Kullanım](#kullanım) · [Sınırlar](#bilinen-sınırlar) · [English](#english)
 
@@ -98,7 +98,8 @@ Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1
 | OCR'dan geçmiş tarama (sayfa resimdir ama metni seçilebilir) | `probe` `UYGUN DEĞİL` der. Yine de dönüştürebilirsiniz, ama doğrulama OCR'ın harfleri doğru okuyup okumadığını göremez; birkaç sayfayı görüntüyle karşılaştırın |
 | Metin katmanlı, çizgili tablolar | `convert --tables` ile normal ve birleşik hücreleri aktarın. OCR gerekmez |
 | Taranmış, çizgili tablolar | `convert --ocr --tables` ile aynı sayfadaki tabloları ayrı aktarın. Tek bir liste birkaç sayfaya yayılıyorsa `--ocr --join-tables` kullanın |
-| Çizgisiz tablolar veya çok sütunlu PDF | Metin sırasını ve hücreleri elle kontrol edin. [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) da denenebilir |
+| Çizgisiz tablolar veya iki, üç sütunlu PDF | `convert --advanced` ile deneyin. Metin sırasını ve hücreleri PDF ile karşılaştırın. Sonuç uygun değilse [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) da denenebilir |
+| Hafif eğik veya soluk tarama | `convert --ocr --enhance-scans` ile deneyin. Tablo varsa `--tables` ekleyin |
 | Parolayla açılan PDF | Açılmaz; parolasız kopya gerekir |
 
 `probe` belgeyi inceler ve şunları yazar: başlık sandığı yazı stilleri (`16b` = 16 punto kalın) ile önerdiği düzeyler, atacağı üst ve altbilgiler, uyarılar ve `UYGUN` ya da `UYGUN DEĞİL` sonucu. Başlıkları doğrulayan bir adım olmadığından bu listeye dönüştürmeden önce bakın. Sonuç `UYGUN DEĞİL` ise uyarının başındaki büyük harfli sözcüğü [SKILL.md](SKILL.md) dosyasının 2. adımındaki tabloda bulun; ne yapılacağı orada yazar.
@@ -109,7 +110,7 @@ Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1
 
 Depoyu indirmek için [git](https://git-scm.com/downloads), aracı çalıştırmak için şu ikisi gerekir:
 
-- **[uv](https://docs.astral.sh/uv/getting-started/installation/)** betiği çalıştırır; Python'u (3.10 ya da üstü) ve tek bağımlılığı olan `pypdfium2`'yi (yaklaşık 9 MB) kendisi kurar.
+- **[uv](https://docs.astral.sh/uv/getting-started/installation/)** betiği çalıştırır; Python'u (3.10 ya da üstü) ve gereken üç paketi (`pypdfium2`, `Pillow`, `XlsxWriter`) kendisi kurar.
 - **Poppler**'ın `pdftotext` komutu bağımsız doğrulamayı yapar. Yoksa `verify` dönüştürmeyi yapan motorla karşılaştırır; bu bağımsız bir denetim olmadığından sonuç en çok `KABUL EDİLEBİLİR` olur.
 
 macOS ([Homebrew](https://brew.sh) ile):
@@ -173,6 +174,7 @@ Sık gereken seçenekler:
 | `--tables` | Çizgili tabloları ve dikdörtgen birleşik hücreleri aktarır. Taranmış sayfalar için `--ocr` da ekleyin |
 | `--join-tables` | `--tables` seçeneğini açar. Ardışık sayfalarda aynı başlıkla devam eden tabloları birleştirir ve birleşik hücreleri korur. Taramalar için `--ocr` ekleyin |
 | `--ocr-check-numbers` | `--ocr --tables` veya `--ocr --join-tables` ile rakam içeren hücreleri yeniden okur ve farkları raporlar |
+| `--advanced` | Sütun sırası, çizgisiz tablo, tarama düzeltme, sayı düzeltme ve Excel/CSV çıktısını birlikte açar. Ayrıntılar [aşağıda](#beş-gelişmiş-özellik) |
 | `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
 | `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
 | `--headings "16b=1,13b=2,22b=0"` | Yanlış seçilen başlık düzeyini düzeltir: 16 punto kalın 1. düzey, 13 punto kalın 2. düzey, 22 punto kalın başlık değil |
@@ -184,6 +186,45 @@ Sık gereken seçenekler:
 Başlık ve üstbilgi seçeneklerini önce `probe` ile deneyebilirsiniz. Tümü: `probe --help`, `convert --help`, `verify --help`.
 
 `verify` başka bir aracın ürettiği Markdown'ı da PDF'iyle karşılaştırır. O zaman atılan üstbilgiler ve yeniden biçimlenen tablolar da fark sayılır, sonuç çoğu kez `BAŞARISIZ` ya da `SIRA FARKI` çıkar; sonuca değil fark listesine bakın.
+
+### Beş gelişmiş özellik
+
+`--advanced` aşağıdaki beş özelliği tek seferde açar. Devam eden tabloları birleştirir ve sayfa işaretlerini de ekler. Taranmış sayfa varsa [Tesseract](#isteğe-bağlı-ocr-kurulumu) gerekir.
+
+```bash
+uv run scripts/pdf2md.py convert belge.pdf belge-md --advanced
+uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
+```
+
+Her özelliği ayrı da kullanabilirsiniz. Hiçbirini seçmezseniz çıktı değişmez.
+
+| Seçenek | Ne yapar | Kendiliğinden açtığı seçenekler |
+|---|---|---|
+| `--ocr-fix-numbers` | Adet sütunundaki belirli OCR hatalarını düzeltir | `--ocr`, `--tables`, `--ocr-check-numbers` |
+| `--borderless-tables` | Çizgisi olmayan, hizalı tabloları bulur | `--tables` |
+| `--enhance-scans` | Hafif eğik ve soluk taramaları okumadan önce düzeltir | `--ocr` |
+| `--columns` | İki veya üç sütunlu metni sütun sütun okur | |
+| `--export-tables csv`, `xlsx` veya `both` | Tabloları CSV, Excel veya iki biçimde yazar | `--tables` |
+
+**Sayı düzeltme.** Yalnız eğik çizgi gibi okunan 7 rakamı için çalışır. Örneğin adet sütunundaki `13/2`, ek okumalar aynı sayıyı verirse `1372` olur. Sütun başlığı “Adet”, “Miktar”, “Tane”, “Qty”, “Quantity”, “Count” veya “Units” olmalı. Sayı 4 ile 12 basamak arasında olmalı ve aynı sütunda aynı uzunlukta en az üç güvenilir sayı bulunmalı. Tarihler, tutarlar, kodlar ve birleşik hücreli sütunlar değişmez. İlk okuma raporda kalır. Sayfa başına 64 okuma ve 10 saniye sınırı bu kontrolleri de kapsar.
+
+**Çizgisiz tablolar.** Başlık satırı ve en az iki veri satırı gerekir. Değerler sütunlarda hizalanmalı, en az bir sütun yalnız sayı içermeli. Uzun açıklamalı hücreler, iki satıra yayılan başlıklar ve sayısız listeler düz metin olarak kalır. Seçilebilir metinde tamamlanamayan bir çizim veya yan yazılmış metin varsa o sayfada çizgisiz tablo aranmaz. Yan yana iki metin sütunundan birinin içinde kalan çizgisiz tablo da algılanmaz.
+
+**Tarama düzeltme.** Sayfa görüntüsünü bellekte 5 dereceye kadar çevirir ve soluk yazının kontrastını artırır. PDF dosyasını değiştirmez. Bulanık yazıyı, kıvrılmış sayfayı ve yan duran taramayı düzeltmez.
+
+**Sütun sırası.** Sayfanın tamamına yayılan başlıklar ve tablolar yerinde kalır. Aralarındaki sütunlar soldan sağa okunur. Tek sütuna sığan çizgili tablo o sütunun metniyle birlikte yazılır. Dört veya daha çok sütunlu, çok kısa veya belirsiz bölümler özgün sırada kalır. Dipnotların ve şekil yazılarının yerini denetleyin.
+
+**Excel ve CSV.** Her tablo `belge-tablo-001.csv` gibi ayrı bir dosyaya, Excel'de `belge.xlsx` içinde ayrı bir sayfaya yazılır. Hücreler metin biçimindedir. Böylece `0012` veya `1.250,00` gibi değerler değişmez, ancak Excel'de toplama yapmak için sayıya çevirmeniz gerekir. Birleşik hücreler Excel'de korunur, CSV'de değer sol üst hücrededir. `--ocr-check-numbers` veya `--ocr-fix-numbers` açıksa iki okuması farklı olan, okunamayan veya atlanan sayı hücreleri Excel'de sarı görünür ve not içerir. CSV'de formül gibi başlayan metnin önüne `'` konur. `-125` gibi sayılara dokunulmaz.
+
+| Rapordaki alan | Anlamı |
+|---|---|
+| `column_order` | Sütun sırası değişen sayfalar ve sütun sayıları |
+| `scan_enhancements` | OCR ile okunan sayfalara uygulanan dönüş açısı ve kontrast işlemi |
+| `borderless_table_pages` | Çizgisiz tablo bulunan sayfalar |
+| `ocr_number_checks[].corrected` | Düzeltilen sayı. `first` ve `second` özgün okumaları gösterir. `support`, düzeltmeyi hangi okumanın desteklediğini belirtir |
+| `table_exports`, `export_sha256` | Dışa aktarılan tabloların kaynak sayfaları, boyutları, dosyaları ve içerik özetleri |
+
+`verify` CSV ve Excel dosyalarının dönüştürmeden sonra değişip değişmediğini de denetler. Dosyaları düzenleyecekseniz önce kopyalarını başka bir klasöre alın.
 
 ### Taranmış sayfalar ve çizgili tablolar
 
@@ -246,7 +287,7 @@ uv run scripts/pdf2md.py verify tarama-md/tarama.md tarama.pdf
 
 **Birleşik hücreler.** Hem seçilebilir metinde hem taramalarda, bir hücre birden çok satırı veya sütunu kaplıyorsa dönüştürücü o tabloyu Markdown dosyasına HTML olarak yazar. `rowspan` satır sayısını, `colspan` sütun sayısını belirtir. Örneğin üç sütuna yayılan başlık `<th colspan="3">Ofis malzemeleri</th>` olarak bir kez yazılır. Birleşimleri görmek için HTML gösterebilen bir Markdown okuyucu kullanın. Diğer tablolar normal Markdown biçiminde kalır.
 
-**Sınırlar.** Birleşimler dikdörtgen olmalı. Tamamen silinmiş bir çizgi birleşim gibi görünebilir. Dikey birleşimin metni sol üst hücreye taşındığı için `verify` bazen `SIRA FARKI` bildirir. Orijinal sayfadaki sırayı denetleyin. `--drop` gibi bir filtre tablodan satır çıkarırsa yalnız o tablo düz metne döner. Eğik, silik, çizgisiz veya çok küçük tablolar algılanmayabilir.
+**Sınırlar.** Birleşimler dikdörtgen olmalı. Tamamen silinmiş bir çizgi birleşim gibi görünebilir. Dikey birleşimin metni sol üst hücreye taşındığı için `verify` bazen `SIRA FARKI` bildirir. Orijinal sayfadaki sırayı denetleyin. `--drop` gibi bir filtre tablodan satır çıkarırsa yalnız o tablo düz metne döner. Eğik, silik, çizgisiz veya çok küçük tablolar algılanmayabilir. Bunlar için `--enhance-scans` ve `--borderless-tables` seçeneklerini deneyin.
 
 Taramalarda bir sözcük çizgiyi keserse, boş görünen hücrede belirgin iz varsa veya sınırlar belirsizse betik sayfayı düz OCR metnine çevirir ve uyarır. Her tarama sayfasında en fazla 64 tablo ve birleşimlerden önce toplam 10.000 hücre işlenir.
 
@@ -256,7 +297,7 @@ Taramalarda bir sözcük çizgiyi keserse, boş görünen hücrede belirgin iz v
 uv run scripts/pdf2md.py convert belge.pdf belge-md --ocr --tables --ocr-check-numbers
 ```
 
-Betik ilk okumada en az bir rakam bulunan hücrelerin görüntüsünü yerel Tesseract ile yeniden okur. Birim ve noktalama işaretleri dahil tüm hücre metnini karşılaştırır. Art arda gelen boşlukları tek boşluk sayar. Örneğin ilk okuma `3900`, ikinci okuma `3500` ise Markdown'da `3900` kalır. İki değer de rapora girer. Hangisinin doğru olduğunu PDF görüntüsünden kontrol edin.
+Betik ilk okumada en az bir rakam bulunan hücrelerin görüntüsünü yerel Tesseract ile yeniden okur. Birim ve noktalama işaretleri dahil tüm hücre metnini karşılaştırır. Art arda gelen boşlukları tek boşluk sayar. Örneğin ilk okuma `3900`, ikinci okuma `3500` ise Markdown'da `3900` kalır. `--ocr-fix-numbers` da bu farkı kendiliğinden düzeltmez. İki değer de rapora girer. Hangisinin doğru olduğunu PDF görüntüsünden kontrol edin.
 
 Ek işlem bütün tablolardaki düşük güvenli hücrelere öncelik verir. Birleşik hücreyi tek parça olarak okur. Aynı sayfadaki tablolar için toplam 64 hücre ve 10 saniye sınırı vardır. Tek hücreye en fazla 3 saniye ayırır. İlk okumada hiç rakam bulunmayan hücreler ve düz metne dönen tablolar kontrol edilmez. `verify` rapordaki uyarıları tekrar gösterir. Yeni bir OCR okuması yapmaz.
 
@@ -307,9 +348,10 @@ flowchart TD
 
 **Dönüştürmede**
 
-- OCR özel olarak açılır. Metinli sayfalardaki tek tek resimleri okumaz. Düşük çözünürlük, eğik sayfa ve el yazısı hatalara yol açabilir.
+- OCR özel olarak açılır. Metinli sayfalardaki tek tek resimleri okumaz. Düşük çözünürlük, eğik sayfa ve el yazısı hatalara yol açabilir. `--enhance-scans` yalnız hafif eğimi ve zayıf kontrastı düzeltir.
 - Başlıkları, düzeylerini ve paragraf sınırlarını yazı tipinden ve konumdan tahmin eder; yanılabilir. Başlıkları gövdeyle aynı yazı stilinde olan belgede hiç başlık çıkmayabilir; o zaman `convert` `Başlıklar    : yok` yazar. Uzun bir başlığın hemen altındaki numarasız ikinci başlık ona yapışabilir.
-- `--tables` veya `--join-tables` seçilmedikçe tablolar düz metne dönüşür. Görseller aktarılmaz.
+- Tablo seçeneklerinden biri kullanılmadıkça tablolar düz metne dönüşür. Görseller aktarılmaz.
+- Akademik makalelerdeki yalnız yatay çizgili tablolar çoğunlukla düz metin olarak kalır. `--columns` ile sütunlar ayrılsa da şekil ve tablo yazıları metnin arasına girebilir.
 - Yan yazılmış metin aktarılmaz. `probe` sayfasıyla bildirir; `verify` atılan satırlar arasında gösterir, ancak uzunsa ayrıca uyarır.
 - Arapça ve İbranice alıntıların harfleri ters ya da karışık sırada çıkabilir; bunları PDF'ten denetleyin.
 - Dipnotlar sayfadaki yerlerinde kalır. Sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir. Dipnot işaretleri `<sup>` olur. Yalnızca yazı konumuyla oluşturulan üst ve alt simgeler düz metne katılabilir. Metinde ayrı karakter olarak bulunan `²` veya `₂` gibi rakamları `verify` ayırt eder ve örneğin `10²` yerine `102` yazıldığında uyarır.
@@ -331,6 +373,11 @@ flowchart TD
 - `scripts/karsilastir.py`: `verify`ın karşılaştırması
 - `scripts/yerel_ocr.py` sayfaları bellekte Tesseract'a iletir
 - `scripts/tarama_izgara.py` taranmış sayfadaki tablo çizgilerini bulur
+- `scripts/tarama_duzelt.py` taramanın eğimini ve kontrastını düzeltir
+- `scripts/sayi_ocr.py` adet sütunundaki OCR hatalarını ek okumalarla düzeltir
+- `scripts/cizgisiz.py` hizalı değerlerden çizgisiz tablo çıkarır
+- `scripts/sutunlar.py` metin sütunlarını sıralar
+- `scripts/tablo_disa_aktar.py` Excel ve CSV dosyalarını hazırlar
 - `SKILL.md`: Claude Code'un izlediği adımlar
 - `tests/`: örnek PDF'lerini kendisi üreten testler
 
@@ -348,7 +395,7 @@ Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-
 
 ## Lisans
 
-[MIT](LICENSE). Çalışma zamanındaki tek bağımlılık olan [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) ve içindeki [PDFium](https://pdfium.googlesource.com/pdfium/) BSD-3-Clause / Apache-2.0 lisanslıdır; ticari ve kapalı kaynak kullanıma da açıktır. Poppler (GPL) ayrı bir program olarak çağrılır, bu depoda dağıtılmaz.
+[MIT](LICENSE). [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) ve içindeki [PDFium](https://pdfium.googlesource.com/pdfium/) BSD-3-Clause / Apache-2.0, [Pillow](https://github.com/python-pillow/Pillow) MIT-CMU, [XlsxWriter](https://github.com/jmcnamara/XlsxWriter) BSD-2-Clause lisanslıdır. Hepsi ticari ve kapalı kaynak kullanıma açıktır. Poppler (GPL) ayrı bir program olarak çağrılır, bu depoda dağıtılmaz.
 
 ---
 
@@ -362,13 +409,13 @@ Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-
 
 It was developed for long Turkish texts such as legislation, court decisions, theses and reports. Messages and the detailed documentation are in Turkish. The tool runs on your own machine and sends documents nowhere ([use with Claude Code](#claude-code-optional) is the exception).
 
-Single-column documents work best. Use `convert --ocr` for scanned pages and `--tables` for ruled tables, including rectangular merged cells. Check the recognised text, cell positions and heading levels against the page images.
+Single-column documents work best. Use `convert --ocr` for scanned pages and `--tables` for ruled tables, including rectangular merged cells. Try [`--advanced`](#advanced-options) for multi-column pages, borderless tables and faint or slightly skewed scans. Check the recognised text, cell positions and heading levels against the page images.
 
 ### Quick start
 
 You need git and two more things:
 
-- [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs Python and the only Python dependency for you.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs Python and the three required packages (`pypdfium2`, `Pillow` and `XlsxWriter`) for you.
 - Poppler, which provides `pdftotext`. Without it, `verify` compares against the conversion engine itself; that is not an independent check, so the verdict is `KABUL EDİLEBİLİR` at best.
 
 On macOS: `brew install uv poppler`. On Debian/Ubuntu: `sudo apt install git poppler-utils`, plus uv. On Windows with Scoop: `scoop install git uv poppler`. Then:
@@ -429,6 +476,22 @@ Use separate output folders for different PDFs with the same filename. Before re
 
 If a file move fails, the converter tries to restore the previous output. If restoration also fails, check the backup paths in the error message.
 
+### Advanced options
+
+`--advanced` enables all five options below, joins continued tables and adds page markers. Scanned pages require Tesseract. Without these options, the default output is unchanged.
+
+```bash
+uv run scripts/pdf2md.py convert document.pdf output --advanced
+```
+
+- `--ocr-fix-numbers` corrects a 7 misread as a slash in quantity columns, such as `13/2` to `1372`. Extra readings must agree, the number must have 4 to 12 digits, and the column needs at least three reliable numbers of the same length. Dates, amounts and codes are left alone. The report keeps the original readings.
+- `--borderless-tables` finds aligned tables with a header, at least two data rows and a numeric column. Long cell text, multi-line headers and tables inside one column of a multi-column page remain plain text.
+- `--enhance-scans` corrects skew up to 5 degrees and faint contrast in memory. It does not fix blur, curved pages or sideways scans.
+- `--columns` reads two or three text columns from left to right. Uncertain sections keep their original order. Check footnotes and captions.
+- `--export-tables csv|xlsx|both` writes one CSV per table or one Excel workbook with a sheet per table. Cells are stored as text, so convert them to numbers before calculating in Excel.
+
+`verify` also detects changes to the exported files. Edit copies in another folder. See the report fields `column_order`, `scan_enhancements`, `borderless_table_pages`, `ocr_number_checks` and `table_exports`.
+
 ### Engine only: `pdfmotor`
 
 ```bash
@@ -451,4 +514,4 @@ The repository is also a Claude Code skill. Clone it into `~/.claude/skills/pdf-
 - Letters of Arabic and Hebrew quotations can come out reversed or in the wrong order. Check them against the PDF.
 - In short fill-in forms, correct output can be marked `BAŞARISIZ`, because `pdftotext` skips letters such as `İ`, `ğ` and `ı` that the field's font lacks.
 
-MIT licensed. pypdfium2 and PDFium are BSD-3-Clause / Apache-2.0.
+MIT licensed. pypdfium2 and PDFium are BSD-3-Clause / Apache-2.0, Pillow is MIT-CMU and XlsxWriter is BSD-2-Clause.

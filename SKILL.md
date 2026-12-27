@@ -11,7 +11,7 @@ Tek betik, üç alt komut (`probe`, `convert`, `verify`). `<skill>` bu SKILL.md'
 uv run <skill>/scripts/pdf2md.py probe girdi.pdf
 ```
 
-Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi ve sayfa numaralarını atar. `probe` varsayılan dönüşüme uygunluğu bildirir. Taramalarda `--ocr`, çizgili tablolarda `--tables` kullanılabilir. Seçenekler için `probe --help`, `convert --help` ve `verify --help` komutlarına bak.
+Betik yazı tipi boyutu ve kalınlığından başlık düzeyi çıkarır, satır sonlarında kırılmış metni paragrafa toplar, yinelenen üstbilgi/altbilgiyi ve sayfa numaralarını atar. `probe` varsayılan dönüşüme uygunluğu bildirir. Taramalarda `--ocr`, çizgili tablolarda `--tables`, karmaşık belgelerde `--advanced` kullanılabilir. Seçenekler için `probe --help`, `convert --help` ve `verify --help` komutlarına bak.
 
 ## 1. Yokla
 
@@ -33,10 +33,10 @@ Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `BOZUK SAYFA`, 
 | Uyarılar satırında | Yol |
 |---|---|
 | (Sonuç `UYGUN`) | 3. adım. Küçük harfli uyarılar (birkaç sayfada yan yana blok, görsel, döndürülmüş metin, az sayıda OCR'li ya da yalnız görsel sayfa) kayıp bildirir: o sayfaları 5. adımda gözle denetle ve teslimde söyle. |
-| `TARANMIŞ`, `KISMEN TARANMIŞ` | `tesseract --list-langs` ile dil verisini kontrol et. Türkçe için `tur` varsa 3. adımda `--ocr` ekle. Taramada çizgili tablo varsa `--ocr --tables` kullan. Eksik dil için README'deki OCR kurulumuna bak. OCR ile okunan sayfaları ve ek metin alınamayanları teslimde belirt. |
-| `TABLO` | Metin katmanlı, çizgili ve tek sütunlu sayfalar için `--tables` ekle. Tablonun ilk satırının başlık olduğunu, boş hücreleri ve tutarları PDF'ten kontrol et. Karmaşık sayfa düzeninde aşağıdaki `ÇOK SÜTUN` yolunu dene. |
+| `TARANMIŞ`, `KISMEN TARANMIŞ` | `tesseract --list-langs` ile dil verisini kontrol et. Türkçe için `tur` varsa 3. adımda `--ocr` ekle. Taramada çizgili tablo varsa `--ocr --tables` kullan. Sayfa hafif eğik veya soluksa `--enhance-scans` ekle. Eksik dil için README'deki OCR kurulumuna bak. OCR ile okunan sayfaları ve ek metin alınamayanları teslimde belirt. |
+| `TABLO` | Metin katmanlı, çizgili ve tek sütunlu sayfalar için `--tables` ekle. Tablonun ilk satırının başlık olduğunu, boş hücreleri ve tutarları PDF'ten kontrol et. Çizgisiz, hizalı tablolar için `--borderless-tables` kullan. Karmaşık sayfa düzeninde aşağıdaki `ÇOK SÜTUN` yolunu dene. |
 | `OCR KATMANI` | Üç sayfayı PDF görüntüsüyle karşılaştır. Metin düzgünse 3. adıma geç. `--ocr` mevcut katmanı genellikle yeniden okumaz. Katman hatalıysa bunu bildir. `verify` tanıma hatalarını göremez. |
-| `ÇOK SÜTUN`, `SAĞDAN SOLA YAZI` | Yan yana bloklar yalnız çizgili tabloysa önce `--tables` dene. Diğer durumlarda `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40` çalıştır. Farklı okuma sırası veya atılan üstbilgiler yüzünden `BAŞARISIZ` ya da `SIRA FARKI` görülebilir. Her `EKSİK` ve `FAZLA` parçayı denetle, yalnız görsel sayfaları ve kalan farkları teslimde bildir. |
+| `ÇOK SÜTUN`, `SAĞDAN SOLA YAZI` | Yan yana bloklar yalnız çizgili tabloysa önce `--tables` dene. İki veya üç metin sütunu varsa `--columns`, ayrıca tablo veya tarama varsa `--advanced` kullan. Ardından sütun geçişlerini PDF ile karşılaştır. Sıra hâlâ yanlışsa veya yazı sağdan solaysa `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40` çalıştır. Farklı okuma sırası veya atılan üstbilgiler yüzünden `BAŞARISIZ` ya da `SIRA FARKI` görülebilir. Her `EKSİK` ve `FAZLA` parçayı denetle, yalnız görsel sayfaları ve kalan farkları teslimde bildir. |
 | `YANLIŞ KODLAMA` | Metin katmanında `ı`, `ş`, `ğ` yerine `ý`, `þ`, `ð` var. 3. adımla dönüştür, `verify`ı çalıştır, **ondan sonra** Markdown'da bu altı harfi değiştir (`ý→ı þ→ş ð→ğ Ý→İ Þ→Ş Ð→Ğ`) ve teslimde söyle. |
 | `HASARLI` ya da `HATA: PDF açılamadı` | Dosya eksik inmiş ya da bozuk. Kullanıcıdan yeniden indirmesini iste. |
 | `BOZUK SAYFA` | O sayfalar dosyada okunamıyor. Kullanıcıdan sağlam bir kopya iste; yoksa kalanı dönüştür ve hangi sayfaların eksik olduğunu teslimde say. |
@@ -57,6 +57,12 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 | `--tables` | Alt alta veya yan yana duran çizgili tabloları ve dikdörtgen birleşik hücreleri aktarır. Taramalarda `--ocr` da ekle. Birleşimli tablolar Markdown içinde HTML olarak yazılır |
 | `--join-tables` | Ardışık sayfalarda aynı başlık ve sütunlarla devam eden tek bir çizgili tablo varsa kullan. `--tables` kendiliğinden açılır. Taramalarda `--ocr --join-tables` kullan. Metin katmanı ile tarama birleştirilmez. Başlıktan veriye uzanan hücreli tablolar ayrı kalır |
 | `--ocr-check-numbers` | Tutarları, tarihleri ve kodları yeniden okutmak için `--ocr --tables` veya `--ocr --join-tables` ile kullan. İlk okumada rakam görülen hücrelere uygulanır |
+| `--advanced` | Belgede çok sütun, çizgisiz tablo veya sorunlu tarama birlikteyse ya da kullanıcı tüm özellikleri istiyorsa. Aşağıdaki beş seçeneği, `--join-tables` ve `--page-markers` ile açar |
+| `--ocr-fix-numbers` | Adet sütununda 7 rakamı eğik çizgi gibi okunuyorsa (`13/2` → `1372`). `--ocr`, `--tables` ve `--ocr-check-numbers` kendiliğinden açılır. Tutar, tarih ve kodları düzeltmez |
+| `--borderless-tables` | Başlığı ve en az bir sayı sütunu olan çizgisiz tablolar için. `--tables` kendiliğinden açılır |
+| `--enhance-scans` | Tarama en fazla 5 derece eğik veya soluksa. `--ocr` kendiliğinden açılır |
+| `--columns` | İki veya üç metin sütunu soldan sağa okunacaksa |
+| `--export-tables csv\|xlsx\|both` | Kullanıcı tabloları CSV veya Excel olarak istiyorsa. `--tables` kendiliğinden açılır |
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
 | `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (sayfanın başladığı yere, paragrafın içinde de olsa `<!-- s. N -->` ekler) |
@@ -81,7 +87,9 @@ Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar at
 - Birleştirilecek taramalarda her sayfada tek tablo olmalı ve başka metin bulunmamalı. Başlıkta düşük güven veya ikinci sayı okumasında uyuşmazlık varsa tablolar ayrı kalır. `<!-- OCR s. 2–4 -->` gibi bir aralıkta her kaynak sayfayı kontrol et. `ocr_tables` ve hücre uyarıları kaynak sayfadaki satırı, `ocr_blocks[].merged_cells` birleşik HTML tablosundaki konumu gösterir.
 - Birleştirilen sayfalardan birinde bile birleşik hücre varsa tablonun tamamı HTML olur. `merged_cells` konumlarını çıktıdaki tek başlıktan itibaren say. Başlık dahil satır ve sütun sayılarının çarpımı 10.000'i aşacaksa yeni sayfada ikinci bir tablo başlayabilir. Her iki tablonun sınırındaki satırları denetle.
 - Önce `ocr_low_confidence_cells` içindeki hücreleri denetle. Birden fazla tablo aktarılmışsa `table` aynı sayfada çıktıdaki sırayı gösterir. Tablo, satır ve sütun 1'den başlar, başlık ilk satırdır. Liste boş olsa da tutarları ve boş hücrelerin yerini denetle.
-- `ocr_number_checks` varsa `different` kayıtlarındaki iki okumayı (`first`, `second`) görüntüyle karşılaştır. Markdown ilk okumayı korur. İkinci okumayı otomatik olarak doğru sayma. `unreadable` ve `skipped` hücrelerini elle denetle. `match` iki okumanın aynı olduğunu gösterir, ikisi de yanılabilir.
+- `ocr_number_checks` varsa `different` kayıtlarındaki iki okumayı (`first`, `second`) görüntüyle karşılaştır. `corrected` yoksa Markdown ilk okumayı korur. Varsa düzeltilen sayıyı ve iki özgün okumayı görüntüyle karşılaştır. İkinci okumayı otomatik olarak doğru sayma. `unreadable` ve `skipped` hücrelerini elle denetle. `match` iki okumanın aynı olduğunu gösterir, ikisi de yanılabilir.
+- `column_order` sayfalarında sütun geçişlerini, dipnotları ve şekil yazılarını, `borderless_table_pages` sayfalarında sütun sınırlarını, `scan_enhancements` sayfalarında kenarların kesilmediğini denetle.
+- `table_exports` içindeki tablo sayısını, kaynak sayfaları ve boyutları kontrol et. CSV veya Excel dosyası sonradan değişirse `verify` bunu bildirir. Kullanıcıya düzenleme için kopya kullanmasını söyle.
 - Tablo sonradan değiştiyse fark oranı sıfır olsa bile hücreleri PDF'ten kontrol et. `TAM EŞLEŞME` de ilk dönüşümde hücrelerin doğru yerleştiğini kanıtlamaz. Düz metne dönen tablo adaylarını `table_fallback_pages` alanında bulabilirsin.
 
 - Rapor eski, bozuk veya PDF'in içerik özetiyle uyumsuzsa kaynak dosyayı kontrol et. Doğru PDF'i yeni bir klasöre dönüştür ve yeni raporla doğrula.
@@ -114,4 +122,4 @@ Seçenek değiştirdiysen 3–4. adımları yinele.
 
 ## 6. Teslim et
 
-Kullanıcıya söyle: üretilen dosyalar, başlık ve paragraf sayıları, `verify` sonucu ve açıkladığın farklar, paragraf sınırlarının sezgisel olduğu, aktarılmayan içerik (tablo, görsel, döndürülmüş metin, yalnız görsel sayfalar). Çıktı klasörünü açılabilir bağlantıyla ver.
+Kullanıcıya söyle: üretilen dosyalar (varsa CSV ve Excel dahil), başlık ve paragraf sayıları, `verify` sonucu ve açıkladığın farklar, paragraf sınırlarının sezgisel olduğu, aktarılmayan içerik (tablo, görsel, döndürülmüş metin, yalnız görsel sayfalar). Çıktı klasörünü açılabilir bağlantıyla ver.
