@@ -1,12 +1,22 @@
 """Seçili PDF sayfalarını tek tek Tesseract'a verir. Sayfa görüntüsü diske yazılmaz."""
-import math, re, shutil, subprocess
+import bisect, math, re, shutil, subprocess
 from contextlib import closing
+from dataclasses import dataclass
 
 import pypdfium2 as pdfium
 
 
 class OcrError(Exception):
     """İstenen OCR işlemi tamamlanamadı."""
+
+
+@dataclass
+class PageText:
+    lines: list[str]
+    candidate: bool = False
+    # Düz metindeki [başlangıç, bitiş) satırları, hücreleri ve elle bakılacak (satır, sütun) çiftleri.
+    table: tuple[int, int, list[list[str]]] | None = None
+    uncertain: tuple[tuple[int, int], ...] = ()
 
 
 def _run(command, label, image=None):
@@ -44,7 +54,7 @@ def _tesseract(lang):
     return exe
 
 
-def _pgm(page):
+def _render(page):
     # A3'e kadar 300 dpi. Büyük sayfalarda gri görüntüyü kenar başına 5000 pikselde sınırla.
     size = page.get_size()
     if not all(math.isfinite(d) and d > 0 for d in size):
@@ -54,11 +64,95 @@ def _pgm(page):
         raise ValueError("sayfa OCR için çok büyük, önce daha küçük sayfalara böl")
     with closing(page.render(scale=dpi / 72, grayscale=True, limit_image_cache=True)) as bitmap:
         # PdfBitmap.new_native gri görüntüyü satır dolgusu olmadan verir.
-        return dpi, f"P5\n{bitmap.width} {bitmap.height}\n255\n".encode("ascii") + bitmap.buffer
+        return dpi, bitmap.width, bitmap.height, bytes(bitmap.buffer)
 
 
-def recognize(path, numbers, lang):
-    """1'den başlayan sayfa numaraları için sırayla (numara, metin satırları) üretir."""
+def _has_ink(pixels, width, dpi, left, top, right, bottom):
+    """Tesseract'ın atladığı dolu hücreyi boş diye göstermemek için kenarların içine bak."""
+    pad = max(3, dpi // 30)
+    dark = 0
+    for y in range(top + pad, bottom - pad):
+        strip = pixels[y * width + left + pad:y * width + right - pad]
+        dark += strip.translate(_INK).count(1)
+        if dark >= max(4, (dpi // 60) ** 2):
+            return True
+    return False
+
+
+_INK = bytes([1] * 160 + [0] * 96)
+_HEADER = "level page_num block_num par_num line_num word_num left top width height conf text".split()
+
+
+def _positioned(tsv, xs, ys, pixels, width, dpi):
+    """Tesseract sözcüklerini tam sığdıkları hücreye yerleştir. Belirsizlikte düz OCR'a dön."""
+    rows = iter(tsv.splitlines())
+    if next(rows, "").split("\t") != _HEADER:
+        return None
+    lines = {}
+    for row in rows:
+        fields = row.split("\t", 11)
+        if len(fields) != 12 or fields[0] not in ("1", "2", "3", "4", "5"):
+            return None
+        word = fields[11].strip()
+        if fields[0] != "5" or not word:  # Tesseract çizgiler için boş sözcükler de döndürür.
+            continue
+        try:
+            x, y, w, h = map(int, fields[6:10])
+            confidence = float(fields[10])
+        except ValueError:
+            return None
+        if not (0 <= x < x + w <= width and 0 <= y < y + h <= len(pixels) // width and 0 <= confidence <= 100):
+            return None
+        lines.setdefault(tuple(fields[1:5]), []).append((x, y, x + w, y + h, word, confidence))
+
+    before, inside, after, uncertain = [], [], [], set()
+    cells = [[""] * (len(xs) - 1) for _ in range(len(ys) - 1)]
+    for words in lines.values():
+        text = " ".join(word[4] for word in words)
+        if all(word[3] <= ys[0] for word in words):
+            before.append(text)
+        elif all(word[1] >= ys[-1] for word in words):
+            after.append(text)
+        else:
+            inside.append(text)
+            for x, y, right, bottom, word, confidence in words:
+                r, c = bisect.bisect_left(ys, y) - 1, bisect.bisect_left(xs, x) - 1
+                if not (0 <= r < len(ys) - 1 and 0 <= c < len(xs) - 1 and
+                        right < xs[c + 1] and bottom < ys[r + 1]):
+                    return None
+                cells[r][c] = (cells[r][c] + " " + word).strip()
+                if confidence < 80:
+                    uncertain.add((r + 1, c + 1))
+    if not any(cells[0]) or not any(any(row) for row in cells[1:]) or sum(map(any, zip(*cells))) < 2:
+        return None
+    for r, row in enumerate(cells):
+        for c, cell in enumerate(row):
+            if not cell and _has_ink(pixels, width, dpi, xs[c], ys[r], xs[c + 1], ys[r + 1]):
+                return None
+    return PageText(before + inside + after, True, (len(before), len(before) + len(inside), cells),
+                    tuple(sorted(uncertain)))
+
+
+def _read_page(page, exe, lang, label, tables):
+    dpi, width, height, pixels = _render(page)
+    grid = None
+    if tables:
+        from tarama_izgara import grid_candidate
+        grid = grid_candidate(pixels, width, height, dpi)
+    image = f"P5\n{width} {height}\n255\n".encode("ascii") + pixels
+    command = [exe, "stdin", "stdout", "-l", lang, "--dpi", str(dpi)]
+    if grid and grid[0]:
+        # Dil verisinin yanında ayrıca bir configs/tsv dosyası gerekmesin.
+        tsv = _run(command + ["-c", "tessedit_create_tsv=1"], label, image)
+        positioned = _positioned(tsv, *grid, pixels, width, dpi)
+        if positioned is not None:
+            return positioned
+    text = _run(command, label, image)
+    return PageText([line.strip() for line in text.splitlines() if line.strip()], candidate=grid is not None)
+
+
+def recognize(path, numbers, lang, *, tables=False):
+    """1'den başlayan sayfa numaraları için sırayla (numara, PageText) üretir."""
     if not numbers:
         return
     exe = _tesseract(lang)
@@ -70,9 +164,7 @@ def recognize(path, numbers, lang):
                 if not 1 <= number <= len(doc):
                     raise ValueError("sayfa numarası belgenin dışında")
                 with closing(doc[number - 1]) as page:
-                    dpi, image = _pgm(page)
-                text = _run([exe, "stdin", "stdout", "-l", lang, "--dpi", str(dpi)], label, image)
-                del image
-                yield number, [line.strip() for line in text.splitlines() if line.strip()]
+                    result = _read_page(page, exe, lang, label, tables)
+                yield number, result
     except (OSError, ValueError, pdfium.PdfiumError) as exc:
         raise OcrError(f"{label}: PDF okunamadı: {exc}") from exc

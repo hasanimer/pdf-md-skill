@@ -97,6 +97,7 @@ Betiklerde kullanacaklar için: ilk iki sonuçta çıkış kodu 0, ötekilerde 1
 | Taranmış veya kısmen taranmış PDF | `convert --ocr` ile deneyin. Özellikle tarihleri ve tutarları sayfa görüntüsünden kontrol edin |
 | OCR'dan geçmiş tarama (sayfa resimdir ama metni seçilebilir) | `probe` `UYGUN DEĞİL` der. Yine de dönüştürebilirsiniz, ama doğrulama OCR'ın harfleri doğru okuyup okumadığını göremez; birkaç sayfayı görüntüyle karşılaştırın |
 | Metin katmanlı, çizgili tablolar | `convert --tables` ile deneyin. İlk satır sütun başlıkları olur |
+| Taranmış, çizgili tablolar | `convert --ocr --tables` ile deneyin. Sayfada tek bir basit tablo olmalı |
 | Birleşik hücreler, çizgisiz tablolar veya çok sütunlu PDF | Metin sırası ve hücreler için elle kontrol gerekir. [PyMuPDF4LLM](https://pypi.org/project/pymupdf4llm/) da denenebilir |
 | Parolayla açılan PDF | Açılmaz; parolasız kopya gerekir |
 
@@ -169,7 +170,7 @@ Sık gereken seçenekler:
 |---|---|
 | `--ocr` | Tarama olarak algılanan sayfaları Türkçe okur |
 | `--ocr-lang tur+eng` | `--ocr` ile Türkçe ve İngilizceyi birlikte kullanır. İki dil paketi de kurulu olmalı |
-| `--tables` | Tam çizgili basit tabloların satır ve sütunlarını korur |
+| `--tables` | Tam çizgili basit tabloların satır ve sütunlarını korur. Taramalarda `--ocr` da ekleyin |
 | `--split-level 2` | 1. ve 2. düzey başlıkları ayrı dosyalara da böler: `00-icindekiler.md` ve `bolumler/`. `belge.md` bütün olarak yine yazılır; `verify` yalnız onu denetler |
 | `--start-page 5 --end-page 90` | Yalnız o sayfaları dönüştürür (kapağı atlamak gibi) |
 | `--headings "16b=1,13b=2,22b=0"` | Yanlış seçilen başlık düzeyini düzeltir: 16 punto kalın 1. düzey, 13 punto kalın 2. düzey, 22 punto kalın başlık değil |
@@ -184,7 +185,7 @@ Başlık ve üstbilgi seçeneklerini önce `probe` ile deneyebilirsiniz. Tümü:
 
 ### Taranmış sayfalar ve çizgili tablolar
 
-Örneğin Türkçe bir belgenin hem taranmış ekleri hem de metin katmanlı tabloları varsa
+Türkçe bir belgede taranmış veya metin katmanlı tabloları şu komutlarla dönüştürüp denetleyebilirsiniz.
 
 ```bash
 uv run scripts/pdf2md.py convert belge.pdf belge-md --ocr --tables --page-markers
@@ -195,9 +196,21 @@ uv run scripts/pdf2md.py verify belge-md/belge.md belge.pdf
 
 `verify` rapordaki sayfa ve içerik özetiyle OCR bloklarının değişip değişmediğini kontrol eder. Harflerin doğru tanındığını bu şekilde doğrulayamaz. Karma belgede yalnız PDF'in kendi metin katmanını karşılaştırır ve OCR kullanılan çıktıya `TAM EŞLEŞME` vermez. Karşılaştırılabilir metin kalmadıysa `GÖRSEL KONTROL GEREKLİ` yazar ve 1 koduyla çıkar. Rapordaki `ocr_pages` mevcut görünmez katmanı, `ocr_blocks` yeni okunan sayfaları belirtir.
 
-**Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan, çizgileri PDF'te ayrı birer çizim olan tam ızgaraları işler. İlk satırı başlık yapar, boş hücreleri korur ve hücredeki `|` işaretini `\|` olarak yazar. Çok satırlı hücrelerde satırları boşlukla birleştirir. Taramadaki çizgilerden tablo kurmaz. Belirsiz hücrelerde metni normal akışta tutar. `counts.tables` dönüştürülen tablo sayısıdır. `table_fallback_pages` biçimlendirilemeyen tablo adaylarının sayfalarını listeler. Çizgisiz tablolar hiç algılanmayabilir.
+**Tablolar.** `--tables` en az iki satır ve iki sütundan oluşan tam ızgaraları işler. İlk satırı başlık yapar, boş hücreleri korur ve hücredeki `|` işaretini `\|` olarak yazar. Çok satırlı hücrelerde satırları boşlukla birleştirir.
 
-`verify` tablo metnini PDF ile karşılaştırır. Üretilen tabloyu sonradan değiştirirseniz, bütün rakamların sırası aynı kalsa bile hücre kayması olabileceği için `BAŞARISIZ` sonucu verir. Bu kontrol ilk dönüşümün doğru hücreleri seçtiğini kanıtlamaz. `--raw-text` ile `--tables` veya `--ocr` birlikte kullanılamaz.
+**Taranmış tablo.** `--ocr --tables` birlikte kullanıldığında betik, tarama sayfasında tek bir tablo arar. Yatay ve dikey çizgiler koyu ve kesintisiz olmalı. Eğik sayfalar, çok küçük hücreler, birleşik hücreler ve birden çok tablo desteklenmez. Sözcük bir hücreye tam sığmıyorsa veya boş görünen hücrede belirgin iz varsa betik düz OCR metnine döner. Silik ya da çizgisiz tablolar hiç algılanmayabilir.
+
+**Neleri kontrol etmeli?** Özellikle boş hücreleri, tarihleri ve tutarları sayfa görüntüsüyle karşılaştırın. `verify` metin katmanındaki tabloyu PDF ile karşılaştırır. Hücreler sonradan kaydırılırsa içerik aynı kalsa bile `BAŞARISIZ` sonucu verebilir. Taranmış tablo OCR bloğunun parçasıdır. Değiştirilen blok doğrulamayı durdurur. İlk tanıma sırasındaki bir rakam hatasını bu kontrol yakalayamaz.
+
+| Rapordaki alan | Anlamı |
+|---|---|
+| `counts.tables` | Dönüştürülen toplam tablo sayısı |
+| `tables` | PDF'in metin katmanından gelen tabloların sayfaları ve içerik özetleri |
+| `ocr_table_pages` | Taranmış görüntüden tablo çıkarılan sayfalar |
+| `ocr_low_confidence_cells` | En az bir sözcük için Tesseract güven puanı 80'in altında olan hücreler. Sayfa, satır ve sütun 1'den başlar. Başlık ilk satırdır. Yüksek puan da doğruluk garantisi vermez |
+| `table_fallback_pages` | Tablo adayı bulunduğu hâlde düz metin olarak işlenen sayfalar |
+
+`--raw-text` ile `--tables` veya `--ocr` birlikte kullanılamaz.
 
 ## Nasıl çalışır
 
@@ -209,6 +222,7 @@ flowchart TD
     M --> T["--tables ile çizgili tablolar"]
     T --> C
     PDF --> O["--ocr ile yerel Tesseract"]
+    O --> T
     O --> C
     C --> MD[Markdown]
     MD --> V["verify: karakter karakter karşılaştırma"]
@@ -248,6 +262,7 @@ flowchart TD
 - `scripts/pdfmotor.py`: metin çıkarma motoru; `pyproject.toml` onu `pdfmotor` adıyla paketler
 - `scripts/karsilastir.py`: `verify`ın karşılaştırması
 - `scripts/yerel_ocr.py` sayfaları bellekte Tesseract'a iletir
+- `scripts/tarama_izgara.py` taranmış sayfadaki tablo çizgilerini bulur
 - `SKILL.md`: Claude Code'un izlediği adımlar
 - `tests/`: örnek PDF'lerini kendisi üreten testler
 
@@ -259,7 +274,7 @@ uv run tests/test_pdf2md.py
 uv run tests/test_motor.py
 ```
 
-GitHub'da dönüştürücü eski ve yeni Poppler'la Ubuntu'da, motor paketi Linux, macOS ve Windows'ta sınanır. Gerçek OCR testi için Tesseract ve `tur` gerekir. Eksikse bu test atlanır. Testler örnek PDF'leri PyMuPDF (AGPL-3.0) ile çizer. Araç çalışırken onu kurmaz ve kullanmaz.
+GitHub'da dönüştürücü eski ve yeni Poppler'la Ubuntu'da, motor paketi Linux, macOS ve Windows'ta sınanır. Gerçek OCR testleri için Tesseract ve `tur` gerekir. Eksikse bu testler atlanır. Testler örnek PDF'leri PyMuPDF (AGPL-3.0) ile çizer. Araç çalışırken onu kurmaz ve kullanmaz.
 
 Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-skill/issues) açarak bildirebilirsiniz. Kayıtlar herkese açıktır: gizli ya da kişisel veri içeren belgeyi eklemeyin, `verify` çıktısında belgeden parçalar bulunduğunu da unutmayın.
 
@@ -310,7 +325,9 @@ uv run scripts/pdf2md.py convert document.pdf output
 uv run scripts/pdf2md.py verify output/document.md document.pdf
 ```
 
-`probe` assesses suitability for the default conversion. For scans, install Tesseract and the relevant language data. Run `tesseract --list-langs` to check availability. The default is Turkish (`tur`). For English, add `--ocr --ocr-lang eng` to the conversion command. Only pages detected as scans are sent to local Tesseract. Use `--tables` to preserve simple vector grids, including empty cells. The first row becomes the header. Neither option can be combined with `--raw-text`.
+`probe` assesses suitability for the default conversion. For scans, install Tesseract and the relevant language data. Run `tesseract --list-langs` to check availability. The default is Turkish (`tur`). For English, add `--ocr --ocr-lang eng` to the conversion command. Only pages detected as scans are sent to local Tesseract.
+
+Use `--tables` for simple vector grids. Use `--ocr --tables` for a single scanned grid per page with dark, continuous horizontal and vertical rules. The first row becomes the header. Empty cells retain their positions. Check `ocr_low_confidence_cells` in the report for cells containing a word with a confidence score below 80. Page, row and column numbers start at 1, including the header row. Check all amounts against the image, even those with high scores. Neither option can be combined with `--raw-text`.
 
 `verify` reports the following verdicts.
 

@@ -791,6 +791,13 @@ def standalone(page, kind, text):
             "text": text, "li": False, "level": 0, "colon": ""}}
 
 
+def markdown_table(cells):
+    """İlk satır başlıktır. Hücre içindeki dik çizgi yeni sütun açmasın."""
+    rows = ["| " + " | ".join(cell.replace("|", r"\|") for cell in row) + " |" for row in cells]
+    rows.insert(1, "| " + " | ".join(["---"] * len(cells[0])) + " |")
+    return "\n".join(rows)
+
+
 def ruled_table(page, rows, xs, ys):
     """Tam bir ızgaranın kapladığı satır aralığı ve Markdown'u. Belirsiz sınırda normal akışı koru."""
     indices = [i for i, row in enumerate(rows) if ys[0] <= row["base"] <= ys[-1]]
@@ -814,13 +821,12 @@ def ruled_table(page, rows, xs, ys):
             pieces[col].append(piece)
         for col, group in pieces.items():
             line = build_line({**row, "pieces": group}, page.number, page.height, cell=True)
-            text = render(line["spans"], False, False).replace("|", r"\|")
+            text = render(line["spans"], False, False)
             if text:
                 cells[r][col] = (cells[r][col] + " " + text).strip()
     if not any(cells[0]) or not any(any(row) for row in cells[1:]) or sum(map(any, zip(*cells))) < 2:
         return None
-    cells.insert(1, ["---"] * (len(xs) - 1))
-    return indices[0], indices[-1] + 1, "\n".join("| " + " | ".join(row) + " |" for row in cells)
+    return indices[0], indices[-1] + 1, markdown_table(cells)
 
 
 def table_lines(pages, info, keep_rx, drop_rx):
@@ -842,7 +848,31 @@ def table_lines(pages, info, keep_rx, drop_rx):
     return replacements, fallback
 
 
-def add_ocr(path, lang, pages, info, scanned, kept, keep_rx, drop_rx):
+def ocr_content(result, native, keep_rx, drop_rx):
+    """Önce özgün satırları süz. Eksilen bir satırın hücrelerini tablo aracılığıyla geri koyma."""
+    extra = []
+    for line in result.lines:
+        key = " ".join(line.split())
+        if native[key]:
+            native[key] -= 1
+            extra.append("")
+        elif any(rx.search(line) for rx in drop_rx) and not any(rx.search(line) for rx in keep_rx):
+            extra.append("")
+        else:
+            extra.append(protect_start(escape_md(line)))
+
+    def prose(lines):
+        return "  \n".join(filter(None, lines))
+
+    if result.table:
+        start, end, cells = result.table
+        if all(extra[start:end]):
+            table = markdown_table([[escape_md(cell) for cell in row] for row in cells])
+            return "\n\n".join(filter(None, (prose(extra[:start]), table, prose(extra[end:])))), True
+    return prose(extra), False
+
+
+def add_ocr(path, lang, pages, info, scanned, kept, keep_rx, drop_rx, tables, fallback):
     """Görüntüyü ayrı bir blokta tut. Damga gibi kısa metinler kaynak katmanından da doğrulanabilsin."""
     from yerel_ocr import OcrError, recognize
 
@@ -850,20 +880,15 @@ def add_ocr(path, lang, pages, info, scanned, kept, keep_rx, drop_rx):
         return scanned, kept
     additions = {}
     try:
-        for number, lines in recognize(path, scanned, lang):
+        for number, result in recognize(path, scanned, lang, tables=tables):
             native = collections.Counter(" ".join(ln["text"].split()) for ln in pages[number - info[0]["no"]])
-            extra = []
-            for line in lines:
-                key = " ".join(line.split())
-                if native[key]:
-                    native[key] -= 1
-                    continue
-                if any(rx.search(line) for rx in drop_rx) and not any(rx.search(line) for rx in keep_rx):
-                    continue
-                extra.append(protect_start(escape_md(line)))
-            if extra:
-                text = "  \n".join(extra)
+            text, formatted = ocr_content(result, native, keep_rx, drop_rx)
+            if result.candidate and not formatted:
+                fallback.append(number)
+            if text:
                 additions[number] = standalone(number, "ocr", f"<!-- OCR s. {number} -->\n{text}\n<!-- /OCR -->")
+                if formatted:
+                    additions[number]["block"]["ocr_table"] = result.uncertain
     except OcrError as exc:
         die(str(exc))
     by_page = collections.defaultdict(list)
@@ -1187,6 +1212,16 @@ def valid_report(report):
     recognized = [r["page"] for r in report.get("ocr_blocks", [])]
     if recognized != sorted(set(recognized)) or set(recognized).intersection(report["image_only_pages"]):
         return False
+    scanned_tables = report.get("ocr_table_pages", [])
+    if not isinstance(scanned_tables, list) or not all(map(in_range, scanned_tables)) \
+            or scanned_tables != sorted(set(scanned_tables)) or not set(scanned_tables).issubset(recognized):
+        return False
+    uncertain = report.get("ocr_low_confidence_cells", [])
+    table_pages = set(scanned_tables)
+    if not isinstance(uncertain, list) or any(
+            not isinstance(cell, dict) or not in_range(cell.get("page")) or cell["page"] not in table_pages
+            or any(type(cell.get(k)) is not int or cell[k] < 1 for k in ("row", "column")) for cell in uncertain):
+        return False
     for key, kinds in (("dropped", ("kenar", "drop", "icindekiler", "dondurulmus")), ("doubled", ("cift",))):
         lines = report.get(key)
         if not isinstance(lines, list):
@@ -1469,9 +1504,10 @@ def prepare(args):
             own[ln["page"]] += len(ln["text"])
     scanned, blank = image_only(doc, info, own)
     if getattr(args, "ocr", False):
-        scanned, kept = add_ocr(args.pdf, args.ocr_lang or "tur", pages, info, scanned, kept, keep_rx, drop_rx)
+        scanned, kept = add_ocr(args.pdf, args.ocr_lang or "tur", pages, info, scanned, kept, keep_rx, drop_rx,
+                                args.tables, fallback)
     return {"doc": doc, "npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
-            "doubled": doubled(pages), "table_fallback": fallback,
+            "doubled": doubled(pages), "table_fallback": sorted(set(fallback)),
             "suspects": suspects, "multicol": [page["no"] for page in info if page["multicol"]], "imageonly": scanned,
             "blank": blank, "broken": [page["no"] for page in info if page["broken"]], "ocr": [page["no"] for page in info if page["hidden"] > 0.5], "body": body, "toc": toc,
             "hmap": {k: v for k, v in hmap.items() if v > 0}, "allmap": hmap, "stats": stats,
@@ -1604,6 +1640,13 @@ def cmd_probe(args):
 
 # ---------------------------------------------------------------- convert
 
+def warn_ocr_cells(report):
+    if uncertain := report.get("ocr_low_confidence_cells"):
+        examples = ", ".join(f"s. {u['page']} satır {u['row']} sütun {u['column']}" for u in uncertain[:5])
+        print(f"UYARI        : {len(uncertain)} hücrede OCR güveni düşük ({examples}). "
+              "Tüm konumlar raporda ocr_low_confidence_cells alanında.")
+
+
 def cmd_convert(args):
     if args.ocr_lang is not None and not args.ocr:
         die("--ocr-lang için --ocr seçeneğini de ver.")
@@ -1659,8 +1702,15 @@ def cmd_convert(args):
     if args.ocr:
         report.update(ocr_lang=args.ocr_lang or "tur", ocr_blocks=ocr_blocks, page_markers=args.page_markers)
     if args.tables:
-        report["counts"]["tables"] = len(tables)
+        scanned_tables = [b for b in blocks if "ocr_table" in b]
+        report["counts"]["tables"] = len(tables) + len(scanned_tables)
+        # OCR bloğunda tablonun önündeki ve arkasındaki yazılar ayrı birer paragraftır.
+        report["counts"]["paragraphs"] += sum(b["text"].count("\n\n") - 1 for b in scanned_tables)
         report.update(tables=tables, table_fallback_pages=st["table_fallback"])
+        if args.ocr:
+            report["ocr_table_pages"] = [b["page"] for b in scanned_tables]
+            report["ocr_low_confidence_cells"] = [{"page": b["page"], "row": r, "column": c}
+                                                  for b in scanned_tables for r, c in b["ocr_table"]]
     if nfiles:
         report["index_sha256"] = output_sha256(files["00-icindekiler.md"])
         report["section_sha256"] = {name: output_sha256(text) for name, text in files.items() if name.startswith("bolumler/")}
@@ -1685,7 +1735,10 @@ def cmd_convert(args):
           + f" | aralıktaki yer imi: {len(st['toc'])}")
     print(f"Başlık eşlemi: {report['heading_map']} | paragraf kipi: {mode}")
     if args.tables:
-        print(f"Tablo        : {len(tables)} Markdown tablosu")
+        print(f"Tablo        : {report['counts']['tables']} Markdown tablosu")
+        if scanned_tables:
+            print(f"OCR tablosu  : s. {page_list(report['ocr_table_pages'])}. Hücreleri sayfa görüntüsünden denetle.")
+        warn_ocr_cells(report)
         if st["table_fallback"]:
             print(f"UYARI        : s. {page_list(st['table_fallback'])} bazı tablo adaylarının hücreleri "
                   "ayrılamadı, metinleri normal akışta işlendi.")
@@ -1884,18 +1937,26 @@ def without_ocr(md, records, markers):
     """Yalnız dönüştürme sırasında kaydedilen, değişmemiş OCR bloklarını karşılaştırmadan çıkar."""
     if not records:
         return md
-    parts, found = md.split("\n\n"), []
+    # Tabloları önceki ve sonraki düz satırlardan birer boş satır ayırabilir.
+    parts, found, remaining = md.split("\n\n"), [], []
+    start = None
     for i, part in enumerate(parts):
-        text = part.removesuffix("\n")
-        match = re.match(r"<!-- OCR s\. ([0-9]{1,10}) -->\n", text)
-        if match and text.endswith("\n<!-- /OCR -->"):
+        if start is None:
+            match = re.match(r"<!-- OCR s\. ([0-9]{1,10}) -->\n", part)
+            if not match:
+                remaining.append(part)
+                continue
             if markers and (not i or parts[i - 1] != f"<!-- s. {match[1]} -->"):
                 die(f"s. {match[1]} OCR metni sayfa işaretinin yerinde değil. PDF görüntüsüyle karşılaştır.")
-            found.append(block_record(int(match[1]), text))
-            parts[i] = ""
-    if found != records:
+            start, page = i, int(match[1])
+        if part.removesuffix("\n").endswith("\n<!-- /OCR -->"):
+            text = "\n\n".join(parts[start:i + 1]).removesuffix("\n")
+            found.append(block_record(page, text))
+            remaining.append("")
+            start = None
+    if start is not None or found != records:
         die("OCR metni veya sayfa işaretleri değişmiş, eksik ya da raporla uyumsuz. PDF görüntüsüyle karşılaştır.")
-    return "\n\n".join(parts)
+    return "\n\n".join(remaining)
 
 
 def flatten_tables(md, records):
@@ -1967,6 +2028,10 @@ def cmd_verify(args):
     if recognized:
         print(f"UYARI: s. {page_list(rec['page'] for rec in recognized)} yerel OCR metni değişmemiş. "
               "Bu bloklar karşılaştırma dışı. Tanınan metni PDF görüntüsünden denetle.")
+        if report.get("ocr_table_pages"):
+            print(f"UYARI: s. {page_list(report['ocr_table_pages'])} OCR tablosundaki değerleri ve "
+                  "hücrelerin yerini PDF görüntüsünden denetle.")
+            warn_ocr_cells(report)
     if r["a"] == 0:
         if recognized:
             if report["image_only_pages"]:
@@ -2098,7 +2163,7 @@ def main():
     c.add_argument("--raw-text", action="store_true", help="Markdown kaçışı ve kalın/italik işareti kullanma")
     c.add_argument("--ocr", action="store_true", help="taranmış sayfaları yerel Tesseract ile oku")
     c.add_argument("--ocr-lang", help="--ocr dili (varsayılan tur, ör. tur+eng)")
-    c.add_argument("--tables", action="store_true", help="basit çizgili tabloları Markdown tablosu olarak aktar")
+    c.add_argument("--tables", action="store_true", help="basit çizgili tabloları aktar, taramalar için --ocr da ekle")
     c.add_argument("--title", help="ön maddeye yazılacak başlık")
     c.set_defaults(fn=cmd_convert)
     v = sub.add_parser("verify", help="çıktıyı PDF metniyle karşılaştır")

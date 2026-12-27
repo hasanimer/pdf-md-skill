@@ -33,7 +33,7 @@ Birden çok büyük harfli uyarı varsa sıra şudur: `HASARLI`, `BOZUK SAYFA`, 
 | Uyarılar satırında | Yol |
 |---|---|
 | (Sonuç `UYGUN`) | 3. adım. Küçük harfli uyarılar (birkaç sayfada yan yana blok, görsel, döndürülmüş metin, az sayıda OCR'li ya da yalnız görsel sayfa) kayıp bildirir: o sayfaları 5. adımda gözle denetle ve teslimde söyle. |
-| `TARANMIŞ`, `KISMEN TARANMIŞ` | `tesseract --list-langs` ile dil verisini kontrol et. Türkçe için `tur` varsa 3. adımda `--ocr` ekle. Eksikse README'deki OCR kurulumuna bak. Karma belgede mevcut metin korunur. OCR ile okunan sayfaları ve ek metin alınamayanları teslimde belirt. |
+| `TARANMIŞ`, `KISMEN TARANMIŞ` | `tesseract --list-langs` ile dil verisini kontrol et. Türkçe için `tur` varsa 3. adımda `--ocr` ekle. Taramada çizgili tablo varsa `--ocr --tables` kullan. Eksik dil için README'deki OCR kurulumuna bak. OCR ile okunan sayfaları ve ek metin alınamayanları teslimde belirt. |
 | `TABLO` | Metin katmanlı, çizgili ve tek sütunlu sayfalar için `--tables` ekle. Tablonun ilk satırının başlık olduğunu, boş hücreleri ve tutarları PDF'ten kontrol et. Karmaşık sayfa düzeninde aşağıdaki `ÇOK SÜTUN` yolunu dene. |
 | `OCR KATMANI` | Üç sayfayı PDF görüntüsüyle karşılaştır. Metin düzgünse 3. adıma geç. `--ocr` mevcut katmanı genellikle yeniden okumaz. Katman hatalıysa bunu bildir. `verify` tanıma hatalarını göremez. |
 | `ÇOK SÜTUN`, `SAĞDAN SOLA YAZI` | Yan yana bloklar yalnız çizgili tabloysa önce `--tables` dene. Diğer durumlarda `uv run --no-project --python 3.12 --with "pymupdf>=2" python -c "import pymupdf4llm,sys; open(sys.argv[2],'w',encoding='utf-8').write(pymupdf4llm.to_markdown(sys.argv[1]))" girdi.pdf cikti.md`, sonra `verify cikti.md girdi.pdf --show 40` çalıştır. Farklı okuma sırası veya atılan üstbilgiler yüzünden `BAŞARISIZ` ya da `SIRA FARKI` görülebilir. Her `EKSİK` ve `FAZLA` parçayı denetle, yalnız görsel sayfaları ve kalan farkları teslimde bildir. |
@@ -54,7 +54,7 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 | Seçenek | Ne zaman |
 |---|---|
 | `--ocr` | Türkçe tarama adaylarını yerel Tesseract ile okumak için. Gerekirse `--ocr-lang eng` veya `--ocr-lang tur+eng` ekle |
-| `--tables` | Çizgileri PDF'te vektör olarak bulunan basit tablolar için. Taranmış görüntüde hücreleri ayırmaz |
+| `--tables` | Basit çizgili tablolar için. `--ocr` ile birlikte taranmış sayfa başına tek bir tabloyu da işler. Yatay ve dikey çizgiler koyu ve kesintisiz olmalı |
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
 | `--page-markers` | Kullanıcı sayfa numarasına atıf yapacaksa (sayfanın başladığı yere, paragrafın içinde de olsa `<!-- s. N -->` ekler) |
@@ -74,6 +74,7 @@ uv run <skill>/scripts/pdf2md.py verify <çıktı>/<ad>.md girdi.pdf
 Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar atılarak karakter karakter karşılaştırır. `KABUL EDİLEBİLİR` sonucunda `--show` değerini fark sayısına çıkarıp listelenen **her** farkı ve her `UYARI` satırını açıkla.
 
 - `GÖRSEL KONTROL GEREKLİ` ve çıkış kodu 1, OCR yazısını doğrulayacak bağımsız metin bulunmadığını bildirir. Karma belgede karşılaştırma yalnız PDF'in kendi metnini kapsar. Yeni OCR bloklarında `verify` yalnız bütünlüğü kontrol eder. Özellikle sayıları, isimleri ve tarihleri görüntüden denetle, kontrol edemediklerini belirt.
+- `ocr_table_pages` taramadan çıkarılan tabloları gösterir. Önce `ocr_low_confidence_cells` içindeki hücreleri PDF görüntüsüyle karşılaştır. Satır ve sütun 1'den başlar, başlık ilk satırdır. Liste boş olsa da tutarları ve boş hücrelerin yerini denetle.
 - Tablo sonradan değiştiyse fark oranı sıfır olsa bile hücreleri PDF'ten kontrol et. `TAM EŞLEŞME` de ilk dönüşümde hücrelerin doğru yerleştiğini kanıtlamaz. Düz metne dönen tablo adaylarını `table_fallback_pages` alanında bulabilirsin.
 
 - Rapor eski, bozuk veya PDF'in içerik özetiyle uyumsuzsa kaynak dosyayı kontrol et. Doğru PDF'i yeni bir klasöre dönüştür ve yeni raporla doğrula.
