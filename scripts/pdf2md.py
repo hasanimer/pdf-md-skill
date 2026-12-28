@@ -11,11 +11,11 @@ Alt komutlar:
 
 Çalıştırma: uv run pdf2md.py <alt komut> ...
 """
-import argparse, collections, concurrent.futures, html, itertools, json, os, re, shutil, statistics, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures, difflib, html, itertools, json, os, re, shutil, statistics, subprocess, sys, tempfile
 import bisect, hashlib, unicodedata
 from functools import partial
 
-from karsilastir import BULLET_CHARS, LIGATURES, SCRIPT_DIGITS, clean, compare, is_pua, md_plain, restore_colons
+from karsilastir import BULLET_CHARS, LIGATURES, SCRIPT_DIGITS, clean, compare, is_pua, md_plain, restore_colons, strip_dropped
 from pdfmotor import Document, PdfError, _grid_cells, has_eof
 
 SYMBOL_FONTS = ("opensymbol", "symbol", "wingdings", "webdings", "zapfdingbats", "dingbats")
@@ -35,6 +35,9 @@ HEAD_NO = re.compile(r"\W*((GEÇİCİ|EK|Geçici|Ek)\s+)?(MADDE|KARAR|KISIM|BÖL
                      r"(\s+(NO|No)\b)?\W*\d+(\s*/\s*\w{1,3})?\W*$")   # sayfa numarası değil
 CASE_NO = re.compile(r"\b(E|K|Esas|Karar)\b\D{0,8}\d{4}\s*/\s*\d+")
 ARTICLE = re.compile(r"(MADDE|Madde)\s+\d")
+ARTICLE_TEXT = re.compile(r"((GEÇİCİ|MUVAKKAT|EK)\s+)?MADDE\s*\d*\s*\.?\s*[-–—]\s*[^\W_]")     # metni aynı satırda başlayan madde
+# Kanun dergisinin üstbilgisi: "No. 245 — 464 — 11 . 6 . 1963", "1844 — 56 — 20 . 2 . 1975", "No. 4748 — 616 — 5. VI. 1945"
+GAZETTE = re.compile(r"(No\W{1,3})?\d{1,5}\s*[-–—]\s*(\d{1,5})\s*[-–—]\s*\d{1,2}\s*[.,]\s*(?:\d{1,2}|[IVX](?:\s?[IVX]){0,3})\s*[.,]\s*(?:1[89]|20)\d\d\W*$")
 UNIT = re.compile(r"(?:\w+ )?\w+(?:NC[İIUÜ]|nc[iıuü]) (KİTAP|KISIM|BÖLÜM|AYI?RIM|Kitap|Kısım|Bölüm|Ayı?rım)\W*(?:\(\d+\)\W*)*$")
 RTL = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff](?:[^\w\n]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff])*")
 SUPERSCRIPT = re.compile(r"(?=.*[\d*∗†‡])[\d*∗†‡,()\s]{1,9}$")
@@ -454,6 +457,32 @@ def loose_number(ln, shifts):
     return shift >= 1000 and shifts[shift] < 2
 
 
+def gazette_headers(pages):
+    """Kanun dergisinin sayfa başındaki "No. 245 — 464 — 11 . 6 . 1963" satırları.
+
+    OCR bu satırı her sayfada başka bozar ("JTo. 245 — 466", "No. 7443 235 2. III. 1960"), yinelenen kalıp oluşmaz. Örneği,
+    doğru okunmuş ve numarası sayfayla ilerleyen satırlar verir; öteki sayfaların ilk satırı, o sayfada beklenen metne
+    benziyorsa ve aynı yükseklikteyse üstbilgidir. Örnek yoksa hiçbir satır atılmaz."""
+    heads = [ln for lines in pages if (ln := next((ln for ln in lines if ln["text"]), None)) and ln["rel_y"] < BAND]
+    read = [(ln, m) for ln in heads if (m := GAZETTE.match(ln["text"]))]
+    # İlk sayfada yalnız numara vardır: "— 463 —"
+    alone = {id(ln): int(re.search(r"\d+", ln["text"]).group()) - ln["page"] for ln in heads if PAGE_NO.match(ln["text"])}
+    votes = collections.Counter([int(m[2]) - ln["page"] for ln, m in read] + list(alone.values()))
+    named = {int(m[2]) - ln["page"] for ln, m in read if m[1]}
+    shift = max((int(m[2]) - ln["page"] for ln, m in read), key=lambda d: (votes[d], d in named), default=None)
+    if shift is None or votes[shift] < 2 and shift not in named:
+        return set()
+    samples = [(ln, m) for ln, m in read if int(m[2]) - ln["page"] == shift]
+    low, high = min(ln["rel_y"] for ln, _ in samples) - 0.04, max(ln["rel_y"] for ln, _ in samples) + 0.04
+
+    def like(ln):
+        text = "".join(ln["text"].split())
+        wanted = {"".join((m.string[:m.start(2)] + str(ln["page"] + shift) + m.string[m.end(2):]).split()) for _, m in samples}
+        return len(text) <= 40 and low <= ln["rel_y"] <= high and re.search(r"\d", text) \
+            and max(difflib.SequenceMatcher(None, text, want, False).ratio() for want in wanted) >= 0.5
+    return {id(ln) for ln in heads if alone.get(id(ln)) == shift or like(ln)}
+
+
 def find_furniture(pages, body, leading, keep_rx):
     """Yinelenen üstbilgi/altbilgi satırları. Dönen: (atılacak satır kimlikleri, şüpheli kalıp -> satırlar)."""
     npages, on_page = len(pages), {lines[0]["page"]: collections.Counter(squash(ln["text"]) for ln in lines) for lines in pages if lines}
@@ -473,9 +502,14 @@ def find_furniture(pages, body, leading, keep_rx):
     numbered = {ln["page"] for lines in pages for ln in lines if id(ln) in drop}
     shifts = collections.Counter(int(re.search(r"\d+", ln["text"]).group()) - ln["page"]
                                  for lns in seen.values() for ln in lns if PAGE_NO.match(ln["text"]))
+    gazette = gazette_headers(pages)
     if npages < 3:
-        return {id(ln) for lns in seen.values() for ln in lns if PAGE_NO.match(ln["text"]) and not loose_number(ln, shifts)}, suspects
+        return gazette | {id(ln) for lns in seen.values() for ln in lns
+                          if PAGE_NO.match(ln["text"]) and not loose_number(ln, shifts)}, suspects
+    drop |= gazette
     for (key, inner), lns in seen.items():
+        if not (lns := [ln for ln in lns if id(ln) not in gazette]):
+            continue
         on = {ln["page"] for ln in lns}
         count, top = len(on), not inner and lns[0]["rel_y"] < 0.5
         # Bölümün ya da yazarın adı: her biri az sayfada geçer, ama çoğu sayfanın tepesinde aynı küçük biçimle durur
@@ -771,6 +805,18 @@ def statute_levels(rows, hmap, geo):
                 ln["lv"] = last
             named += rows[first:i + 1]
     return found_levels([rows[i] for i, _ in units] + named)
+
+
+def article_text(rows, hmap, ocr, overrides):
+    """OCR katmanında punto sayfadan sayfaya oynar; gövdeden iri okunmuş madde metni başlık değildir.
+
+    Metni "MADDE 2. —" ile aynı satırda başlayan maddeden sonra, sayfada aynı stille süren satırlar düz metindir. Tümü
+    büyük harfli satır ("(1 A) İŞARETLİ CETVEL") ile yer imi ya da --headings ile düzeyi verilmiş satıra dokunulmaz."""
+    for (page, key), run in itertools.groupby(rows, lambda ln: (ln["page"], style_of(ln))):
+        if page in ocr and hmap.get(key) and key not in overrides:
+            for ln in itertools.dropwhile(lambda ln: not ARTICLE_TEXT.match(ln["text"]), run):
+                if "lv" not in ln and not ln["text"].isupper():
+                    ln["lv"] = 0
 
 
 def refine_levels(lines, toc, dropped, hmap, geo, overrides):
@@ -2087,12 +2133,16 @@ def prepare(args, doc):
         else:
             kept.append(ln)
     dropped += [{"p": p, "t": t, "k": "dondurulmus", "top": True} for p, t in rotated]
-    body = body_key_of(kept)
+    before, body = body, body_key_of(kept)
+    if before[0] == body[0] and all(page["hidden"] > 0.5 for page in info):
+        body = before                   # OCR aynı puntoyu bir kalın bir ince okur: çoğunluk üstbilgi atılınca değişmesin
     hmap, stats, anchored = heading_map(kept, toc, body, overrides)
     geo = geometry(kept, body)
     levels = {k: v for k, v in hmap.items() if v > 0}
     refined = refine_levels(kept, toc, dropped, levels, geo, overrides)
     hmap.update(levels)
+    article_text([ln for ln in kept if ln["text"] and "block" not in ln], hmap,
+                 {page["no"] for page in info if page["hidden"] > 0.5}, overrides)
     own = collections.Counter()
     for ln in every:
         if ln.get("in_grid") or id(ln) not in furn:
@@ -2650,6 +2700,61 @@ def table_order_match(pdf, raw, by_page, b, ignore, previous, tables=()):
     return None
 
 
+NUMBERS = re.compile(r"[\d\s.,:;/()–—-]+")         # yalnız sayıdan oluşan satır
+
+
+def number_table(raw, layout):
+    """-layout sayfayı yalnız sayı tablosunun satırlarında mı -raw'dan farklı okuyor?
+
+    -raw küçük tabloyu sütun sütun okuyabilir ("67 68 68 63 69"). Yan yana iki metin sütununu ya da yarım tabloyu satır
+    satır okumak ise yanlış olabilir: içinde sayıdan başka metin olan satır, -raw'da da bitişik değilse kabul edilmez.
+    Tablonun ilk satırı kısa sütun başlıklarıdır ("Cilt   Birleşim   Sayfa")."""
+    whole, rows = clean(raw), [ln.strip() for ln in layout.split("\n") if ln.strip()]
+    changed = [i for i, ln in enumerate(rows) if clean(ln) not in whole]
+    numeric = [bool(NUMBERS.fullmatch(ln)) for ln in rows]
+    tables = [list(run) for yes, run in itertools.groupby(range(len(rows)), numeric.__getitem__) if yes]
+    heads = {run[0] - 1 for run in tables if sum(bool(re.search(r"\d.*\s{2,}\S*\d", rows[i])) for i in run) >= 2}
+    return bool(heads) and all(numeric[i] or i in heads and len(cells := re.split(r"\s{2,}", rows[i])) > 1
+                               and max(map(len, cells)) <= 20 for i in changed)
+
+
+def number_table_match(pdf, orders, by_page, b, ignore, dehyph, previous):
+    """Sütun sütun okunmuş sayı tablosu yüzünden farklı çıkan sayfaları -layout ile yeniden karşılaştırır.
+
+    Sayfa yalnız iki okuma aynı karakterlerden oluşuyorsa, ayrılık sayı tablosundaysa ve Markdown yeni sıraya harfi harfine
+    uyuyorsa değişir. Dönen: (sonuç, başvuru sıraları, sayfalar) ya da None."""
+    raw = dict(orders[0])
+    # En küçük tablo iki satır, iki sütundur; dört sayısı kendi satırlarında durmayan sayfa yeniden okunmaz
+    wanted = {page for page in {d["page"] for d in previous["diffs"]}
+              if sum(len(re.findall(r"\d+", ln)) for ln in raw[page].split("\n") if NUMBERS.fullmatch(ln)) >= 4}
+    if not wanted:
+        return None
+    first, last = min(wanted), max(wanted)
+    with tempfile.TemporaryDirectory() as tmp, open_pdf(pdf) as doc:
+        visible = os.path.join(tmp, "gorunen.pdf")
+        texts, skipped = pdftotext(visible if doc.save_visible(visible) else pdf, first, last, ["-layout"])
+    if skipped or len(texts) != last - first + 1:
+        return None
+
+    def content(page, text):            # atılan satırlar çıkınca kalan karakterler, çıkarılanlar ve bulunamayanlar
+        lines, removed, unfound = strip_dropped(text, by_page.get(page, []), ignore)
+        return collections.Counter("".join(lines)), removed, unfound
+
+    def same(page, one, two):           # atılanlarla ya da onlar çıkınca: -raw sayfa numarasını satıra yapıştırabilir ("yürütür.267")
+        return collections.Counter(clean(one)) == collections.Counter(clean(two)) or content(page, one) == content(page, two)
+    layout = {page: text for page, text in zip(range(first, last + 1), texts) if page in wanted
+              and same(page, raw[page], text) and number_table(raw[page], text)}
+    while layout:
+        changed = [[(page, layout.get(page, text)) for page, text in pages] for pages in orders]
+        result = compare(changed, by_page, b, ignore, dehyph)
+        wrong = {d["page"] for d in result["diffs"] + result["moved"]} & layout.keys()
+        if not wrong:
+            better = result["loss"] < previous["loss"] and len(result["unfound"]) <= len(previous["unfound"])
+            return (result, changed, sorted(layout)) if better else None
+        layout = {page: text for page, text in layout.items() if page not in wrong}
+    return None
+
+
 def read_text(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -2919,6 +3024,10 @@ def cmd_verify(args):
         layout = column_order_match(args.pdf, orders[0], by_page, b, ignore, r, columns, report["dehyphenate"])
         if layout is not None:
             r, engine = layout
+    confirmed = []
+    if engine and not foreign and not table_changed and r["diffs"] \
+            and (better := number_table_match(args.pdf, orders, by_page, b, ignore, report.get("dehyphenate", False), r)):
+        r, orders, confirmed = better
     gone, new = changed_numbers(r["moved"], orders[0], by_page, plain)
     table_pages = [part for t in tables for part in t.get("parts", [t])]
     if (engine and original and tables and not table_changed and not gone and not new
@@ -2988,6 +3097,9 @@ def cmd_verify(args):
     warns = []
     if table_changed:
         warns.append("tablo içeriği veya hücre düzeni dönüştürmeden sonra değişmiş, PDF'ten denetle")
+    if confirmed:
+        warns.append(f"s. {page_list(confirmed)} sayı tablosunu pdftotext sütun sütun okuyor; satır sırası pdftotext -layout ile "
+                     "doğrulandı")
     if not engine:
         warns.append("pdftotext yok: metin, onu çıkaran motorun kendisiyle karşılaştırıldı; motorun atladığı harf görünmez")
     if any(SCRIPT_DIGITS.search(text) for text in miss + extra):

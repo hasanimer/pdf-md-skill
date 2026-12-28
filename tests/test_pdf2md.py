@@ -3574,6 +3574,128 @@ def test_page_range_is_checked(tmp):
     assert not os.path.exists(out)
 
 
+# ---- Kanun dergisi (TBMM tutanak PDF'leri) ------------------------------------------------------------------
+
+def gazette(p, n, heads, top=60):
+    """OCR katmanlı kanun dergisi sayfası: üstbilgi satırı, altında madde metni."""
+    grey(p, p.rect)
+    put(p, 200, top, heads[n - 1], hidden=True)
+    for row in range(20):
+        put(p, 72, 120 + 14 * row, f"Sayfa {n} satır {row} " + DOLU, 10, hidden=True)
+
+
+def test_gazette_headers_in_ocr_layer(tmp):
+    """"No. 245 — 464 — 11 . 6 . 1963" üstbilgisi, OCR bozduğu sayfalarda da atılır; metindeki benzer satır kalır."""
+    heads = ["— 463 —", "No. 245 — 464 — 11 . 6 . 1963", "JTo. 245 — 465 — 11 . 6 . 1963", "ffo. 245 — 46G — İl . 6 . 1963",
+             "No. 245 467 11 . 6 . 1963", "No. 245 — 468 — 11 . 6 . 1963"]
+
+    def page(p, n):
+        gazette(p, n, heads)
+        if n == 3:
+            put(p, 72, 430, "No. 245 — 465 — 11 . 6 . 1963 sayılı karar", 10, hidden=True)
+    files = draw_pdf(tmp, "dergi", 6, page)
+    res, md = converted(files)
+    assert not [h for h in heads if h in md.replace("sayılı karar", "").split("\n")] and "463" not in md, md
+    assert md.count("1963") == 1 and "sayılı karar" in md, md
+    assert not [ln for ln in md.split("\n") if ln.startswith("#")], md
+    kept = [d["t"] for d in json.loads(read(files[2][:-3] + ".rapor.json"))["dropped"]]
+    assert sorted(kept) == sorted(heads), kept
+    exact(files, "KABUL EDİLEBİLİR")
+    assert "No. 245 — 464 — 11 . 6 . 1963" in converted(files, "--keep", "— 464 —")[1]
+
+
+def test_gazette_headers_on_two_pages(tmp):
+    """İki sayfalık yasada da üstbilgi atılır: numarası ilk sayfanınkini izler."""
+    files = draw_pdf(tmp, "ikisayfa", 2, lambda p, n: gazette(p, n, ["— 19 —", "No. 7 — 20 — 9.2.1962"]))
+    md = converted(files)[1]
+    assert "No. 7" not in md and "19 —" not in md, md
+
+
+def test_lines_like_gazette_headers_are_kept(tmp):
+    """Sayfa başındaki tutar ya da kanun künyesi, numarası sayfayla ilerlemiyorsa üstbilgi değildir."""
+    heads = ["7453 — 27 — 28 . 2 . 1960", "7453 — 40 — 29 . 2 . 1960", "3588 16.11.1989", "7129 — 12 — 7 . 5 . 1958"]
+    md = converted(draw_pdf(tmp, "kunye", 4, lambda p, n: gazette(p, n, heads)))[1]
+    assert all(h in md for h in heads), md
+    # Örnek satırların bulunduğu belgede de başka içerikli ilk satır kalır
+    heads = ["— 81 —", "No. 7079 — 82 — 26 . 2 . 1958", "Fasıl 419 — Mahkeme masrafları", "No. 7079 — 84 — 26 . 2 . 1958"]
+    md = converted(draw_pdf(tmp, "fasil", 4, lambda p, n: gazette(p, n, heads)))[1]
+    assert heads[2] in md and "No. 7079" not in md, md
+
+
+def articles(p, n, hidden=True):
+    if hidden:
+        grey(p, p.rect)
+    if n > 1:
+        for row in range(30):
+            put(p, 72, 100 + 14 * row, f"{n} {row} " + DOLU, 10, hidden=hidden)
+        return
+    put(p, 150, 90, "Orman Umum Müdürlüğü Kanunu", 16, hidden=hidden)
+    lines = ["MADDE 1. — Bağlı cetvelde gösterilen kadrolar kaldırılmıştır.", "MADDE 2. — Bu kanun neşri tarihinde meriyete girer.",
+             "MADDE 3. — Bu kanun hükümlerini Maliye Vekili yürütür.", "28 Şubat 1960", "(1 A) İŞARETLİ CETVEL"]
+    for i, text in enumerate(lines):
+        put(p, 72, 140 + 34 * i, text, 13, hidden=hidden)
+
+
+def test_ocr_article_text_is_not_heading(tmp):
+    """OCR'ın gövdeden iri okuduğu madde metni düz metindir; büyük harfli cetvel adı ve belge adı başlık kalır."""
+    files = draw_pdf(tmp, "madde", 3, articles)
+    md = converted(files)[1]
+    heads = [ln.lstrip("# ") for ln in md.split("\n") if ln.startswith("#")]
+    assert heads == ["Orman Umum Müdürlüğü Kanunu", "(1 A) İŞARETLİ CETVEL"], md
+    assert "\nMADDE 2. — Bu kanun neşri tarihinde meriyete girer.\n" in md, md
+    exact(files, "KABUL EDİLEBİLİR")
+    assert "### MADDE 2. —" in converted(files, "--headings", "13=3")[1], "--headings üstündür"
+
+
+def test_digital_article_heading_is_unchanged(tmp):
+    """Dijital metinde punto güvenilirdir: iri dizilmiş madde satırının düzeyine dokunulmaz."""
+    md = converted(draw_pdf(tmp, "dijital", 3, lambda p, n: articles(p, n, hidden=False)))[1]
+    assert re.search(r"^#+ MADDE 2\. —", md, re.M), md
+
+
+TUTANAK = [("Cilt", "32", "33", "62", "63"), ("Birleşim", "60", "66", "53", "54"), ("Sayfa", "115", "1002", "487:502", "41,138:155")]
+
+
+def minutes(p, columns, x=(72, 172, 292), step=16):
+    """Sütun sütun yazılmış küçük tablo: pdftotext -raw onu satır satır okumaz."""
+    put(p, 72, 100, "MADDE 9. — Bu Kanun hükümlerini Bakanlar Kurulu yürütür.")
+    put(p, 72, 130, "BU KANUNA AİT TUTANAKLAR")
+    for left, column in zip(x, columns):
+        for row, cell in enumerate(column):
+            put(p, left, 160 + step * row, cell)
+    put(p, 72, 280, "Bu Kanunu Milli Savunma Komisyonu görüşmüştür.")
+
+
+def test_number_table_read_by_columns_is_not_loss(tmp):
+    """Kanun sonundaki "Cilt Birleşim Sayfa" tablosu: sıra ayrılığı kayıp sayılmaz, gerçek değişiklik yakalanır."""
+    if not shutil.which("pdftotext"):
+        return
+    files = draw_pdf(tmp, "tutanak", 1, lambda p, n: minutes(p, TUTANAK))
+    md = converted(files)[1]
+    assert "32 60 115" in " ".join(md.split()), md
+    out = exact(files, "KABUL EDİLEBİLİR")
+    assert "s. 1 sayı tablosunu pdftotext sütun sütun okuyor" in out and "%0.0000" in out, out
+    # rakam değişti, iki hücre yer değiştirdi, hücre silindi
+    for old, text in (("1002", "1003"), ("487:502", "487:520"), ("41,138:155", "")):
+        out, code = replaced(files, (old, text))
+        assert code == 1 and "BAŞARISIZ" in out and "sayı tablosunu" not in out, (old, text, out)
+    out, code = replaced(files, ("115", "@"), ("1002", "115"), ("@", "1002"))
+    assert code == 1 and "sayı tablosunu" not in out, out
+
+
+def test_prose_columns_are_not_confirmed_as_number_table(tmp):
+    """Yan yana metin sütunları satır satır okunup doğrulanmış sayılmaz."""
+    scripts = os.path.dirname(SCRIPT)
+    code = f"import sys; sys.path.insert(0, {scripts!r}); from pdf2md import number_table as t\n" \
+        "raw = 'Cilt\\n32\\n33\\nSayfa\\n115\\n1002\\nsol sütun\\nsürüyor\\nsağ sütun\\nbitiyor'\n" \
+        "table = 'Cilt   Sayfa\\n32     115\\n33     1002\\n'\n" \
+        "assert t(raw, table + 'sol sütun\\nsürüyor\\nsağ sütun\\nbitiyor')\n" \
+        "assert not t(raw, table + 'sol sütun     sağ sütun\\nsürüyor       bitiyor')\n" \
+        "assert not t(raw, 'sol sütun     sağ sütun\\nsürüyor       bitiyor')\n"
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert res.returncode == 0, res.stderr
+
+
 # ---- bölme --------------------------------------------------------------------------------------------------
 
 def test_split_rerun(tmp):
