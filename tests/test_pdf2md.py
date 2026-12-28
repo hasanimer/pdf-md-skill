@@ -11,7 +11,7 @@
 PyMuPDF yalnız örnek PDF'leri çizmek içindir; betik onu kullanmaz. pdftotext (poppler) kuruluysa çıktı onunla
 doğrulanır.
 """
-import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, traceback
+import concurrent.futures, io, json, os, re, shutil, subprocess, sys, tempfile, traceback
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,7 +36,7 @@ def run(*args, ok=True, env=None):
 
 def story_pdf(path, html, header=None, footer=None, bookmarks=True):
     """HTML'i A4 sayfalara döker; isteğe bağlı üstbilgi/altbilgi ve yer imleri ekler."""
-    raw = path + ".tmp"
+    raw = io.BytesIO()                          # Windows açık kalan geçici dosyayı sildirmez
     story, writer = pymupdf.Story(html), pymupdf.DocumentWriter(raw)
     more = 1
     while more:
@@ -45,7 +45,7 @@ def story_pdf(path, html, header=None, footer=None, bookmarks=True):
         story.draw(dev)
         writer.end_page()
     writer.close()
-    doc, toc = pymupdf.open(raw), []
+    doc, toc = pymupdf.open(stream=raw.getvalue(), filetype="pdf"), []
     for i, page in enumerate(doc, 1):
         for block in page.get_text("dict")["blocks"]:
             for line in block.get("lines", []):
@@ -60,7 +60,6 @@ def story_pdf(path, html, header=None, footer=None, bookmarks=True):
         doc.set_toc(toc)
     doc.save(path)
     doc.close()
-    os.remove(raw)
     return path
 
 
@@ -1904,7 +1903,8 @@ def test_beside_verify_order(tmp):
     if shutil.which("pdftotext"):
         exact(files)
     else:
-        out = subprocess.run([sys.executable, SCRIPT, "verify", files[2], files[0]], capture_output=True, text=True)
+        out = subprocess.run([sys.executable, SCRIPT, "verify", files[2], files[0]], capture_output=True, text=True,
+                             encoding="utf-8")
         assert "yerleşik motor" in out.stdout and "TAM EŞLEŞME" not in out.stdout, out
     for pair in (("752,13", "725,13"), (left + "\n\n" + right, right + "\n\n" + left)):
         out, code = replaced(files, pair)
