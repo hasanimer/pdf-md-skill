@@ -58,12 +58,20 @@ def _bounds(intervals, pad):
     return [intervals[0][0] - pad, *dividers, intervals[-1][1] + pad]
 
 
+def _aligned(cells, tolerance):
+    return any(max(v) - min(v) <= tolerance for v in zip(*(c.anchors() for c in cells)))
+
+
+def _repeated(header):
+    labels = [c.text.casefold() for c in header]
+    return any(labels[i:] == labels[:-i] for i in range(2, len(labels) // 2 + 1))
+
+
 def _grid(rows, *, ruled=False, header_rows=1):
     """Her sütun boyunca aynı hizayı ve metnin kesmediği ortak bir boşluğu ara."""
     header = rows[0].cells
     # Yan yana iki tablonun tekrarlanan başlığını tek tablo sayma.
-    labels = [c.text.casefold() for c in header]
-    if any(labels[i:] == labels[:-i] for i in range(2, len(labels) // 2 + 1)):
+    if _repeated(header):
         return None
     size = median(row.size for row in rows)
     tolerance = 0.55 * size
@@ -87,8 +95,7 @@ def _grid(rows, *, ruled=False, header_rows=1):
     numeric = False
     intervals = []
     for column, values in zip(columns, data):
-        if not values or not any(max(axis) - min(axis) <= tolerance
-                                 for axis in zip(*(c.anchors() for c in column))):
+        if not values or not _aligned(column, tolerance):
             return None
         # Yan yana dizilmiş paragraflar, madde listeleri ve noktalı içindekiler tablo değildir.
         if any(len(c.text.split()) > (9 if ruled else 5) or ".." in c.text or "…" in c.text
@@ -223,19 +230,175 @@ def horizontal_bands(rules, boxes, pieces):
     return sorted(result, key=lambda band: (band[2][0], band[0]))
 
 
-def horizontal_grid(rows, left, right, marks):
+def split_gaps(piece):
+    """Gerçek harf sınırlarında kes. Rakam sayısından sütun genişliği tahmin etme."""
+    if not piece.get("gaps"):
+        return [piece]
+    spans = piece["spans"]
+    start = offset = 0
+    left = piece["x0"]
+    parts = []
+    last = len(spans) - 1, len(spans[-1]["text"]), piece["x1"], None
+    for end, stop, right, following in [*piece["gaps"], last]:
+        if right <= left:
+            return [piece]
+        section = []
+        for index in range(start, end + 1):
+            span = spans[index]
+            text = span["text"][offset if index == start else 0:stop if index == end else None]
+            if text:
+                section.append({**span, "text": text})
+        if not any(s["text"].strip() for s in section):
+            return [piece]
+        parts.append({**piece, "gaps": [], "x0": left, "x1": right, "spans": section})
+        start, offset, left = end, stop, following
+    return parts
+
+
+def _group_span(cell, centers, first, tol):
+    """Kısa başlık ortalanır, geniş başlık kapsadığı değerlerin üzerine taşabilir."""
+    hits = []
+    for a in range(first, len(centers)):
+        for b in range(a + 1, len(centers)):
+            if ((a > first and centers[a - 1] >= cell.left)
+                    or (b + 1 < len(centers) and centers[b + 1] <= cell.right)):
+                continue
+            covers = cell.left <= centers[a] and centers[b] <= cell.right
+            if abs((centers[a] + centers[b]) / 2 - cell.anchors()[1]) <= (2 * tol if covers else tol):
+                hits.append((a, b))
+    if len(hits) != 1:
+        return None
+    a, b = hits[0]
+    # Tek bir alt sütunun üstüne de sığan kısa başlık ortak olmayabilir.
+    if any(abs(cell.anchors()[1] - centers[j]) <= tol
+           and centers[j - 1] < cell.left and cell.right < centers[j + 1] for j in range(a + 1, b)):
+        return None
+    return a, b
+
+
+def _measurements(data, width, tol):
+    """En az iki tam satırdan konumları al. Boşluk varsa sonraki değer sola kaymasın."""
+    complete = [row for row in data if len(row) == width]
+    if len(complete) < 2:
+        return None
+    label = int(not _number(complete[0][0].text) and complete[0][0].text not in ("-", "–", "—"))
+    if width - label < 2:
+        return None
+    # İlk sütun yöntem adıysa girinti olabilir. Başka bir sütunla çakışamaz.
+    values = [[] for _ in range(width)]
+    anchors = [cell.anchors() for cell in complete[0]]
+    for cells in data:
+        if label:
+            name = cells[0].text
+            if (not any(ch.isalpha() for ch in name) or len(name.split()) > 9 or ".." in name
+                    or "…" in name or name.endswith(("?", "!")) or len(cells) < 2):
+                return None
+            values[0].append(cells[0])
+        previous = label - 1
+        for cell in cells[label:]:
+            if (cell.text not in ("-", "–", "—") and not _number(cell.text)) or re.search(r"\d\s+\d", cell.text):
+                return None
+            hits = [j for j in range(label, width)
+                    if any(abs(a - b) <= tol for a, b in zip(anchors[j], cell.anchors()))]
+            if len(hits) != 1 or hits[0] <= previous:
+                return None
+            previous = hits[0]
+            values[previous].append(cell)
+    for column in values[label:]:
+        if (sum(bool(_number(c.text)) for c in column) < 2
+                or not _aligned(column, tol)):
+            return None
+    return values, label
+
+
+def _score_columns(lines, head, separators, left, right):
+    """Ölçüm sütunlarını önce veriden bul. Üst başlıkları bundan sonra yerleştir."""
+    size = median(row.size for row in lines)
+    tol = 0.5 * size
+    data, captions = [], []
+    for i in range(head, len(lines)):
+        cells = lines[i].cells
+        if (len(cells) == 1 and i in separators and i + 1 < len(lines) and i + 1 not in separators
+                and not _number(cells[0].text) and any(ch.isalpha() for ch in cells[0].text)
+                and len(cells[0].text.split()) <= 9):
+            captions.append(i)
+        else:
+            data.append(cells)
+    if len(data) < 2 or any(len(r.cells) > 24 for r in lines[:head]) or _repeated(lines[0].cells):
+        return None
+    width = max(map(len, data))
+    if not 2 <= width <= 24 or width * len(lines) > 10000:
+        return None
+    result = _measurements(data, width, tol)
+    if not result:
+        return None
+    values, label = result
+    # En ayrıntılı başlık, sayısal sütunların her birine ayrı ayrı oturmalı.
+    intervals = [col.copy() for col in values]
+    centers = [median(c.anchors()[1] for c in col) for col in values]
+    spans, groups, named = {}, [], False
+    for i, row in enumerate(lines[:head]):
+        cells = row.cells
+        if any(not any(ch.isalpha() for ch in c.text) or _number(c.text)
+               or len(c.text.split()) > 5 or c.text.endswith(("?", "!", ":")) for c in cells):
+            return None
+        if label and cells[0].right <= min(c.left for c in values[1]) - tol:
+            intervals[0].append(cells[0])
+            cells = cells[1:]
+        if not cells:
+            continue
+        if len(cells) == width - label:
+            for j, cell in enumerate(cells, label):
+                if not _aligned([cell, *values[j]], tol):
+                    return None
+                intervals[j].append(cell)
+            named = True
+            continue
+        if named:
+            return None
+        # Bir ortak başlığın iki olası aralığı varsa ikisini de reddet.
+        previous = label - 1
+        for cell in cells:
+            hit = _group_span(cell, centers, label, tol)
+            if not hit or hit[0] <= previous:
+                return None
+            a, previous = hit
+            spans[i, a] = (1, previous - a + 1)
+            groups.append((cell, a, previous))
+    if not named or (not spans and any(_repeated(row.cells) for row in lines[:head])):
+        return None
+    bounds = [(min(c.left for c in col), max(c.right for c in col)) for col in intervals]
+    for i in captions:
+        cell = lines[i].cells[0]
+        if abs(cell.anchors()[1] - (left + right) / 2) <= tol:
+            spans[i, 0] = (1, width)
+        elif not label or abs(cell.left - bounds[0][0]) > tol or cell.right > bounds[1][0] - tol:
+            return None
+        else:
+            bounds[0] = (min(bounds[0][0], cell.left), max(bounds[0][1], cell.right))
+    if any(b[0] - a[1] < 0.55 * size for a, b in zip(bounds, bounds[1:])):
+        return None
+    xs = _bounds(bounds, size / 2)
+    # Bir başlık komşu sütunda başlıyorsa ruled_table onu başka hücreye atayabilir.
+    for cell, a, b in groups:
+        if (a and cell.left < xs[a]) or (b + 1 < width and cell.right > xs[b + 1]):
+            return None
+    return xs, spans
+
+
+def horizontal_grid(rows, left, right, marks, *, scores=False):
     """Çizgiler satır gruplarını ayırabilir. Her veri satırını kendi tabanından bul."""
     if not 3 <= len(rows) <= 5000:
         return None
     lines = []
     for row in rows:
         parts = [(p["x0"], p["x1"], "".join(s["text"] for s in p["spans"])) for p in row["pieces"]]
-        cells = _cells(parts, row["size"], gap=0.65)
+        cells = _cells(parts, row["size"], gap=0.55 if scores else 0.65)
         middle = (row["y0"] + row["y1"]) / 2
         if not cells or cells[0].left < left - 0.5 or cells[-1].right > right + 0.5:
             return None
         lines.append(_Row(min(middle, row["base"]), max(middle, row["base"]), row["size"], cells))
-    if not _header(lines[0]) or len(rows) * len(lines[0].cells) > 10000:
+    if not scores and (not _header(lines[0]) or len(rows) * len(lines[0].cells) > 10000):
         return None
     if any(b.top <= a.bottom or b.top - a.bottom > 3 * a.size for a, b in zip(lines, lines[1:])):
         return None
@@ -252,18 +415,31 @@ def horizontal_grid(rows, left, right, marks):
             or lines[0].top - marks[0] > 2 * lines[0].size or marks[-1] - lines[-1].bottom > 2 * lines[-1].size):
         return None
     head = min(separators)
-    if head > 2 or len(lines) - head < 2:
-        return None
-    if any(len(row.cells) < 2 or not any(_number(c.text) or c.text in ("-", "–", "—") for c in row.cells)
-           for row in lines[head:]):
-        return None
-    grid = _grid(lines, ruled=True, header_rows=head)
-    if not grid:
-        return None
-    xs, ys = grid
+    if scores:
+        # Üst başlık ile alt başlık arasında da çizgi olabilir.
+        if head == 1 and 2 in separators and _header(lines[1]):
+            head = 2
+        if head > 3:
+            return None
+        grid = _score_columns(lines, head, separators, left, right)
+        if not grid:
+            return None
+        xs, spans = grid
+        ys = _bounds([(r.top, r.bottom) for r in lines], lines[0].size / 2)
+    else:
+        spans = {}
+        if head > 2 or len(lines) - head < 2:
+            return None
+        if any(len(row.cells) < 2 or not any(_number(c.text) or c.text in ("-", "–", "—") for c in row.cells)
+               for row in lines[head:]):
+            return None
+        grid = _grid(lines, ruled=True, header_rows=head)
+        if not grid:
+            return None
+        xs, ys = grid
     xs[0], xs[-1] = min(left, min(row.cells[0].left for row in lines)), right
     ys[0], ys[-1] = marks[0], marks[-1]
     for i, y in separators.items():
         ys[i] = y
     # İkinci başlık satırını ayrı tut. Sütunlara eklemek kaynak metnin sırasını değiştirir.
-    return xs, ys
+    return xs, ys, spans

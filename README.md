@@ -210,7 +210,11 @@ Her özelliği ayrı da kullanabilirsiniz. Hiçbirini seçmezseniz çıktı değ
 
 **Çizgisiz tablolar.** Başlık satırı ve en az iki veri satırı gerekir. Değerler sütunlarda hizalanmalı, en az bir sütun yalnız sayı içermeli. Uzun açıklamalı hücreler, iki satıra yayılan başlıklar ve sayısız listeler düz metin olarak kalır. Seçilebilir metinde tamamlanamayan bir çizim veya yan yazılmış metin varsa o sayfada çizgisiz tablo aranmaz. Yan yana iki metin sütunundan birinin içinde kalan çizgisiz tablo da algılanmaz.
 
-**Yatay çizgili tablolar.** Metni seçilebilen makalelerde `--borderless-tables` veya `--advanced` kullanın. Üst kenarı, başlığın altını ve alt kenarı işaretleyen aynı genişlikte en az üç yatay çizgi gerekir. Tablonun yanındaki paragraf hücrelere katılmaz. İki satırlı başlığın alt satırı aynı sütunlara hizalanıyorsa ayrı satır olarak korunur. Excel'de hesap yaparken bu satırı veri aralığından çıkarın.
+**Yatay çizgili tablolar.** Metni seçilebilen makalelerde `--borderless-tables` veya `--advanced` kullanın. Üst kenarı, başlığın altını ve alt kenarı işaretleyen aynı genişlikte en az üç yatay çizgi gerekir. Tablonun yanındaki paragraf hücrelere katılmaz. Aynı sütunlara hizalanan ikinci başlık satırı ayrı satır olarak korunur.
+
+**Ortak başlıklar ve dar sayı sütunları.** Örneğin iki deneyin her birinde “Alt” ve “Üst” ölçümleri varsa, her deney adı kendi iki sütununun üstünde kalır. Bu düzeni belirlemek için en az iki tam veri satırı ve her birinde en az iki sayı olan en az iki ölçüm sütunu gerekir. Dönüştürücü, sayıları ancak PDF'teki harf aralıkları ve diğer satırların konumları sütun ayrımını doğrularsa ayırır. Üç satıra kadar başlık ve yatay çizginin hemen altındaki grup adları desteklenir. Ortak başlığın kapsamı belirsizse tablo düz metin kalabilir.
+
+Ortak başlık Markdown içinde HTML `colspan` ile yazılır. Excel'de başlık hücreleri birleştirilir. CSV'de başlık ilk hücreye yazılır, kapsadığı diğer hücreler boş kalır. Hesap yaparken başlık ve grup satırlarını veri aralığından çıkarın.
 
 En az iki veri satırı ve en az bir sayısal sütun gerekir. Boş hücreler ve eksik değer yerine yazılmış kısa çizgiler korunur. Çizgi metni kesiyorsa, sütunlar çakışıyorsa veya sayfada döndürülmüş metin varsa bu yöntem uygulanmaz. Bu tablolar sayfa sınırında birleştirilmez. Taramalar için mevcut OCR kuralları geçerlidir.
 
@@ -356,7 +360,7 @@ flowchart TD
 - OCR özel olarak açılır. Metinli sayfalardaki tek tek resimleri okumaz. Düşük çözünürlük, eğik sayfa ve el yazısı hatalara yol açabilir. `--enhance-scans` yalnız hafif eğimi ve zayıf kontrastı düzeltir.
 - Başlıkları, düzeylerini ve paragraf sınırlarını yazı tipinden ve konumdan tahmin eder; yanılabilir. Başlıkları gövdeyle aynı yazı stilinde olan belgede hiç başlık çıkmayabilir; o zaman `convert` `Başlıklar    : yok` yazar. Uzun bir başlığın hemen altındaki numarasız ikinci başlık ona yapışabilir.
 - Tablo seçeneklerinden biri kullanılmadıkça tablolar düz metne dönüşür. Görseller aktarılmaz.
-- Akademik makalelerdeki yalnız yatay çizgili tablolar çoğunlukla düz metin olarak kalır. `--columns` ile sütunlar ayrılsa da şekil ve tablo yazıları metnin arasına girebilir.
+- Formül ağırlıklı tablolar ve hangi sütunları kapsadığı belirsiz başlıklar düz metin kalabilir. `--columns` ile sütunlar ayrılsa da şekil ve tablo yazıları metnin arasına girebilir.
 - Yan yazılmış metin aktarılmaz. `probe` sayfasıyla bildirir; `verify` atılan satırlar arasında gösterir, ancak uzunsa ayrıca uyarır.
 - Arapça ve İbranice alıntıların harfleri ters ya da karışık sırada çıkabilir; bunları PDF'ten denetleyin.
 - Dipnotlar sayfadaki yerlerinde kalır. Sayfa sonunda bölünen cümlenin iki yarısı arasına dipnot girebilir. Dipnot işaretleri `<sup>` olur. Yalnızca yazı konumuyla oluşturulan üst ve alt simgeler düz metne katılabilir. Metinde ayrı karakter olarak bulunan `²` veya `₂` gibi rakamları `verify` ayırt eder ve örneğin `10²` yerine `102` yazıldığında uyarır.
@@ -490,7 +494,7 @@ uv run scripts/pdf2md.py convert document.pdf output --advanced
 ```
 
 - `--ocr-fix-numbers` corrects a 7 misread as a slash in quantity columns, such as `13/2` to `1372`. Extra readings must agree, the number must have 4 to 12 digits, and the column needs at least three reliable numbers of the same length. Dates, amounts and codes are left alone. The report keeps the original readings.
-- `--borderless-tables` finds aligned tables with a header, at least two data rows and a numeric column. For selectable text, it also checks tables with matching top, header and bottom rules, even inside one text column. A second aligned header line stays in its own row. Exclude it from calculations. This method skips rotated text pages and ambiguous boundaries, and keeps tables on different pages separate. Fully borderless tables still need a single header row and a clear page layout.
+- `--borderless-tables` finds aligned tables with a header, at least two data rows and a numeric column. For selectable text, it also checks tables with matching top, header and bottom rules, even inside one text column. A second aligned header line stays in its own row. For compact measurements and grouped headings, the converter needs two complete rows and at least two aligned numeric columns with two numbers each. It supports up to three heading rows. Check merged headings in HTML and Excel. CSV stores each merged label in its first cell. Exclude heading and group rows from calculations. This method skips rotated text pages and ambiguous boundaries, and keeps tables on different pages separate. Fully borderless tables still need a single header row and a clear page layout.
 - `--enhance-scans` corrects skew up to 5 degrees and faint contrast in memory. It does not fix blur, curved pages or sideways scans.
 - `--columns` reads two or three text columns from left to right. Uncertain sections keep their original order. Check footnotes and captions.
 - `--export-tables csv|xlsx|both` writes one CSV per table or one Excel workbook with a sheet per table. Cells are stored as text, so convert them to numbers before calculating in Excel.

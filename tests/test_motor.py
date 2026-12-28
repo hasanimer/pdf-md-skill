@@ -604,6 +604,23 @@ def test_horizontal_rules(tmp):
         assert page.horizontal_rules == [(120, 60, 200)] and not page.grids, page.horizontal_rules
 
 
+def test_table_gaps_opt_in(tmp):
+    """Geniş aralıklar istek üzerine işaretlenir, normal metin ve konumlar değişmez."""
+    path = raw_pdf(os.path.join(tmp, "ara.pdf"),
+                   "60 100 m 260 100 l S 60 120 m 260 120 l S 60 140 m 260 140 l S "
+                   "BT /F1 10 Tf 75 110 Td [(12) -650 (34) -650 (56)] TJ ET",
+                   "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+    with pdfmotor.Document(path) as doc:
+        ordinary = doc.page(1, grids=True)
+        marked, = doc.pages(grids=True, table_gaps=True)
+        assert not any("gaps" in piece for piece in doc.page(1, table_gaps=True).pieces)
+    assert not any("gaps" in piece for piece in ordinary.pieces)
+    assert [{k: v for k, v in p.items() if k != "gaps"} for p in marked.pieces] == ordinary.pieces
+    assert len(marked.pieces) == 1 and len(marked.pieces[0]["gaps"]) == 2, marked.pieces
+    for index, offset, left, right in marked.pieces[0]["gaps"]:
+        assert index == 0 and offset >= 2 and 5.5 < right - left < 8
+
+
 def test_grids_outside_the_crop(tmp):
     """Kesim alanının dışında kalan tablo sayılmaz; kenarında kesilen tablonun görünen bölümü sayılır."""
     def table(page):
@@ -1200,12 +1217,12 @@ import pdfmotor
 got, inside, peak, assemble = [], [], [], pdfmotor._assemble
 raw, close = pdfmotor.c, pdfmotor.c.FPDF_CloseDocument
 def slow(call):                         # bu sırada başka iş parçacığı girebiliyor mu?
-    def wrapped(*args):
+    def wrapped(*args, **kwargs):
         inside.append(1)
         time.sleep(0.002)
         peak.append(len(inside))
         inside.pop()
-        return call(*args)
+        return call(*args, **kwargs)
     return wrapped
 pdfmotor._assemble, raw.FPDF_CloseDocument = slow(assemble), slow(close)
 def read(closed):

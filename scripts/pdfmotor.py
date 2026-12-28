@@ -184,14 +184,20 @@ class Document:
                 out.append((mark.level + 1, _string(c.FPDFBookmark_GetTitle, mark.raw).strip(), index + 1))
         return out
 
-    def pages(self, first=1, last=None, grids=False):
+    def pages(self, first=1, last=None, grids=False, *, table_gaps=False):
         """first ile last arasındaki sayfalar (ikisi de dahil), sırayla."""
         for number in range(first, (len(self) if last is None else last) + 1):
-            yield self.page(number, grids)
+            yield self.page(number, grids, table_gaps=table_gaps)
 
     @_guarded
-    def page(self, number, grids=False):
-        """Bir sayfanın metni. grids: çizgili tabloları say, hücre sınırlarını ve birleşimleri bul. Olmayan sayfa IndexError yükseltir."""
+    def page(self, number, grids=False, *, table_gaps=False):
+        """Bir sayfanın metni. Olmayan sayfa IndexError yükseltir.
+
+        grids ile çizgili tabloları say, hücre sınırlarını ve birleşimleri bul.
+        table_gaps ile yatay çizgili sayfalarda geniş sözcük aralarını da kaydet.
+        Parçanın isteğe bağlı gaps listesi (span sırası, karakter kesimi, sol
+        sözcüğün bitişi, sağ sözcüğün başlangıcı) tutar. Metin değişmez.
+        """
         out = Page()
         out.number, out.pieces, out.rotated, out.images, out.hidden, out.grids = number, [], [], [], 0, 0
         out.grid_bounds, out.grid_boxes, out.merged_grids, out.horizontal_rules = [], [], [], []
@@ -216,10 +222,11 @@ class Document:
             for column, extra in zip(chars, zip(*self._values[number])):
                 column += extra
             out.hidden = sum(ptr in unseen for ptr in chars[3]) / max(1, len(chars[3])) if unseen else 0.0
-            out.pieces, out.rotated = _assemble(chars, view)
+            gaps = table_gaps and len(out.horizontal_rules) >= 3
+            out.pieces, out.rotated = _assemble(chars, view, gaps=gaps)
             cuts = _cuts(out.pieces)
             if cuts:
-                out.pieces, out.rotated = _assemble(chars, view, cuts)
+                out.pieces, out.rotated = _assemble(chars, view, cuts, gaps=gaps)
         finally:
             page.close()
         return out
@@ -700,7 +707,7 @@ def _cuts(pieces):
             if q["x0"] + 1 < p["x0"] < q["x1"] - 1 and abs(p["base"] - q["base"]) < 0.6 * q["size"]]
 
 
-def _assemble(chars, view, cuts=()):
+def _assemble(chars, view, cuts=(), *, gaps=False):
     """Harfleri parçalara toplar: taban çizgisi değişince, büyük boşlukta ya da cuts'taki yerde yeni parça başlar."""
     # Sözlükteki değerlerin yerel eşleri (right: x1, base, tall: size) harf başına sözlüğe bakmamak içindir.
     pieces, rotated, cur, last_obj, last_style, spot_x, spot_y, spot_obj = [], [], None, None, None, None, None, None
@@ -757,6 +764,10 @@ def _assemble(chars, view, cuts=()):
             cur = {"x0": x, "y0": y - asc, "x1": end, "y1": y - desc, "base": y, "size": size, "spans": [span]}
             pieces.append(cur)
             continue
+        # PDFium aralığa sıfır genişlikli bir boşluk koyabilir. Son görünür
+        # harfin kenarını kullan, boşluğun konumunu sütun sınırı sayma.
+        if gaps and not text.isspace() and x - ink >= 0.55 * size and ink > cur["x0"]:
+            cur.setdefault("gaps", []).append((len(cur["spans"]) - 1, len(texts), ink, x))
         if gap > wide and not text.isspace() and not texts[-1].isspace():
             texts.append(" ")
         if span_size == size and span_font == name:
@@ -768,7 +779,7 @@ def _assemble(chars, view, cuts=()):
             tall = cur["size"] = max(tall, size)
         if end > right:
             right = cur["x1"] = end
-        if cutting and not text.isspace():
+        if (cutting or gaps) and not text.isspace():
             ink = end
     for piece in pieces:
         for span in piece["spans"]:

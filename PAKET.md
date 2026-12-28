@@ -49,6 +49,7 @@ with Document("belge.pdf") as doc:
 |---|---|
 | `number`, `width`, `height` | sayfa numarası ve punto cinsinden boyutu |
 | `pieces` | aynı taban çizgisinde kesintisiz duran metin parçaları |
+| `pieces[i]["gaps"]` | Geliştirme sürümünde `page` veya `pages` çağrısında `grids=True, table_gaps=True` ile en az üç yatay çizgili sayfalarda geniş aralık bulunan parçalara eklenir. Her kayıt sıfırdan başlayan biçim parçası (span) indeksini, o parçadaki kesim konumunu ve iki sözcüğün aralığa bakan x koordinatlarını verir. Metni değiştirmez. PyPI 0.4.0 bu seçeneği içermez |
 | `rotated` | yatay olmayan metinler |
 | `images` | `[(görselin sayfada kapladığı oran, kimlik)]`. Kimlik, piksel boyutları ve ham görsel verisinin SHA-256 özetinden oluşur. Veri okunamıyorsa veya 32 MiB'ı aşıyorsa kimlik `None` olur. İki `None` değeri görsellerin aynı olduğunu kanıtlamaz |
 | `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
@@ -90,6 +91,7 @@ Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFiu
 
 - `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
+- In the development version, `grids=True, table_gaps=True` records wide gaps within pieces on pages with at least three horizontal rules. Each optional `gaps` entry holds a zero-based span index, a split offset within that span and the two x coordinates around the gap. The original text stays intact.
 - Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. For grids with merged cells, `page.merged_grids` (added in 0.4.0) gives `(xs, ys, spans)` triples. Each entry in `spans` maps a zero-based top-left `(row, column)` to `(rowspan, colspan)`. The development version also exposes horizontal strokes in `page.horizontal_rules` as `(y, x0, x1)` triples. This field is absent from PyPI 0.4.0. All lists default to empty. Assign text to the cells separately. A completely missing edge may be indistinguishable from a merge.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
 - `doc.truncated` checks for the final record's `%%EOF` marker. `doc.save_visible(path)` raises `ValueError` if the destination points to the source PDF, including through a link.

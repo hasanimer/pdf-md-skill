@@ -252,7 +252,7 @@ def table_regions(page):
 
 def horizontal_tables(page, bands, export=False):
     """Yalnız doğrulanmış alanların parçalarını normal metin akışından ayır."""
-    from cizgisiz import horizontal_grid
+    from cizgisiz import horizontal_grid, split_gaps
     result, total, used = [], 0, set()
     for left, right, marks in bands:
         top, bottom = marks[0], marks[-1]
@@ -263,12 +263,16 @@ def horizontal_tables(page, bands, export=False):
         local, _ = page_rows(pieces)
         grid = horizontal_grid(local, left, right, marks)
         if not grid:
+            # Dar aralıklar yalnız sayısal sütunlar birbirini doğruluyorsa kullanılır.
+            local = [{**row, "pieces": [q for p in row["pieces"] for q in split_gaps(p)]} for row in local]
+            grid = horizontal_grid(local, left, right, marks, scores=True)
+        if not grid:
             continue
-        xs, ys = grid
+        xs, ys, spans = grid
         total += (len(xs) - 1) * (len(ys) - 1)
         if total > MAX_TABLE_CELLS:
             return []
-        table = ruled_table(page, local, xs, ys, {}, export=export)
+        table = ruled_table(page, local, xs, ys, spans, export=export)
         if table:
             if any(id(p) in used for p in pieces):
                 return []
@@ -324,7 +328,7 @@ def read_pages(path, first, last, tables=False, join_tables=False, *, borderless
     """Sayfaların satırları ve özellikleri: [(satırlar, {no, rotated, multicol, images, hidden})]."""
     out = []
     with Document(path) as doc:
-        for page in doc.pages(first, last, grids=tables):
+        for page in doc.pages(first, last, grids=tables, table_gaps=borderless):
             info = {"no": page.number, "rotated": page.rotated, "images": page.images,
                     "hidden": page.hidden, "broken": page.broken}
             bands, horizontal = [], []
@@ -2753,7 +2757,7 @@ def table_order_match(pdf, raw, by_page, b, ignore, previous, tables=()):
         positioned = list(raw)
         for i, (page, original) in enumerate(raw):
             if page in beside:
-                text = beside_table_text(source, doc.page(page, grids=True), original, counts[page])
+                text = beside_table_text(source, doc.page(page, grids=True, table_gaps=True), original, counts[page])
                 if text is None or collections.Counter(clean(original)) != collections.Counter(clean(text)):
                     return None
                 positioned[i] = layout[i] = page, text

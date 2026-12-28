@@ -292,3 +292,147 @@ def test_horizontal_figure_gap(tmp):
     md, report = _convert(pdf, "--advanced")
     assert report["column_order"] == [{"page": 1, "columns": 2}], md
     assert md.index("| Bursa |") < md.index("Soldaki aciklama metni 4") < md.index("Sekil A") < md.index("Sagdaki"), md
+
+
+def _scores(page, *, grouped=True, shift=0, heading="Sonuc", caption=True, gap=False):
+    def write(x, row, text):
+        if text:
+            width = pymupdf.get_text_length(text, fontsize=10)
+            page.insert_text((x - width / 2, 112 + 16 * row), text, fontsize=10)
+
+    start = 2 if grouped else 1
+    for i in (0, start, start + int(caption) + 3):
+        page.draw_line((50, 100 + i * 16), (330, 100 + i * 16))
+    if grouped:
+        write(100, 0, "Model")
+        write(213, 0, heading)
+        write(273, 0, "Kontrol")
+    for x, text in zip([200, 226, 260, 286], ["Alt", "Ust", "Alt", "Ust"]):
+        write(x, start - 1, text)
+    if caption:
+        write(190, start, "Yeni grup")
+        start += 1
+    for i, name in enumerate(("Bir", "Iki", "Uc")):
+        write(100, start + i, name)
+        for j, x in enumerate([200, 226, 260, 286]):
+            text = f"{10 + 10 * i + j}.5"
+            if gap and j == 1 and i == 1:
+                continue
+            write(x + (shift if j == 2 and i == 1 else 0), start + i, text)
+
+
+def test_scores_merged_exports(tmp):
+    """Dar aralıklı ölçümler, ortak başlık ve boş ara hücre üç biçimde de aynı yerde kalır."""
+    import csv
+    from openpyxl import load_workbook
+    pdf = _paper(tmp, lambda p: _scores(p, gap=True))
+    plain, report = _convert(pdf, "--tables")
+    assert report["counts"]["tables"] == 0 and "21.5" not in plain
+    md, report = _convert(pdf, "--advanced")
+    assert report["horizontal_table_pages"] == [1] and report["counts"]["tables"] == 1
+    assert '<th colspan="2">Sonuc</th><th colspan="2">Kontrol</th>' in md, md
+    assert '<td colspan="5">Yeni grup</td>' in md
+    assert "<td>Iki</td><td>20.5</td><td></td><td>22.5</td><td>23.5</td>" in md
+    out = pdf.parent / "sonuc"
+    book = load_workbook(out / "hiza.xlsx")
+    try:
+        assert {str(r) for r in book.active.merged_cells.ranges} == {"B1:C1", "D1:E1", "A3:E3"}
+        with (out / "hiza-tablo-001.csv").open(encoding="utf-8-sig", newline="") as f:
+            csv_rows = list(csv.reader(f))
+        assert csv_rows == [[v or "" for v in row] for row in book.active.values]
+        assert csv_rows[0] == ["Model", "Sonuc", "", "Kontrol", ""]
+        assert csv_rows[4] == ["Iki", "20.5", "", "22.5", "23.5"]
+    finally:
+        book.close()
+
+
+def test_scores_group_escape(tmp):
+    pdf = _paper(tmp, lambda p: _scores(p, heading="A & B"))
+    md, _ = _convert(pdf, "--borderless-tables")
+    assert 'colspan="2">A &amp; B</th>' in md, md
+    assert md.count("Yeni grup") == 1
+
+
+def test_scores_repeated_headers(tmp):
+    """Ayrı üst başlıkları olmayan tekrarlı başlıklardan tek tablo kurma."""
+    pdf = _paper(tmp, lambda p: _scores(p, grouped=False, caption=False))
+    md, report = _convert(pdf, "--advanced")
+    assert report["counts"]["tables"] == 0 and md.count("32.5") == 1, md
+
+
+def test_scores_uncertain(tmp):
+    """Boşluğa kaymış bir sayı komşu sütuna atanamaz."""
+    pdf = _paper(tmp, lambda p: _scores(p, shift=-9))
+    md, report = _convert(pdf, "--advanced")
+    assert not report["counts"]["tables"] and not report["table_exports"], md
+    assert md.count("22.5") == 1
+
+
+def test_scores_filter(tmp):
+    pdf = _paper(tmp, _scores)
+    md, report = _convert(pdf, "--advanced", "--drop", "Iki")
+    assert "20.5" not in md and md.count("30.5") == 1
+    assert report["table_fallback_pages"] == [1] and not report["table_exports"]
+
+
+def test_scores_ambiguous_group(tmp):
+    """Ortak başlık içteki iki veya dört sütuna birden uyuyorsa tahmin etme."""
+    def draw(page):
+        for y in (100, 132, 164):
+            page.draw_line((50, y), (350, y))
+        page.insert_text((190, 112), "Grup", fontsize=9)
+        for j, x in enumerate((110, 170, 230, 290)):
+            for i, value in enumerate(("ABCD"[j], str(j + 1), str(j + 5))):
+                page.insert_text((x - 3, 128 + i * 16), value, fontsize=9)
+    pdf = _paper(tmp, draw)
+    md, report = _convert(pdf, "--advanced")
+    assert not report["counts"]["tables"] and "Grup" in md, md
+
+
+def test_scores_three_lines(tmp):
+    """Başlık ortasındaki yöntem adı ve iki ölçümü örten üst başlık ayrı satırlarda korunur."""
+    def draw(page):
+        for y in (100, 148, 180):
+            page.draw_line((45, y), (330, y))
+        for x, y, text in [(236, 112, "Sonuc"), (70, 128, "Yontem"), (210, 144, "Alt"), (276, 144, "Ust"),
+                           (70, 160, "A"), (210, 160, "10"), (276, 160, "20"),
+                           (70, 176, "B"), (210, 176, "30"), (276, 176, "40")]:
+            page.insert_text((x, y), text, fontsize=9)
+    pdf = _paper(tmp, draw)
+    md, report = _convert(pdf, "--advanced")
+    assert '<th colspan="2">Sonuc</th>' in md and md.count("Yontem") == 1, md
+    assert report["tables"][0]["rows"] == 5
+
+
+def test_scores_styled_split(tmp):
+    """Kesim yazı tipi değişimiyle çakıştığında biçim ve rakamlar kaybolmaz."""
+    sys.path.insert(0, str(_SCRIPTS))
+    from cizgisiz import split_gaps
+    piece = {"x0": 10, "x1": 45, "gaps": [(0, 2, 17, 24), (1, 3, 31, 38)],
+             "spans": [{"text": "10", "bold": True}, {"text": " 20 30", "bold": False}]}
+    parts = split_gaps(piece)
+    assert [(q["x0"], q["x1"], q["spans"][0]["text"].strip()) for q in parts] == [
+        (10, 17, "10"), (24, 31, "20"), (38, 45, "30")]
+    assert [q["spans"][0]["bold"] for q in parts] == [True, False, False]
+    assert piece["spans"][1]["text"] == " 20 30"
+
+
+def test_scores_narrow_heading(tmp):
+    """Ortadaki tek sütuna sığan sözcüğü üç sütuna yayma."""
+    sys.path.insert(0, str(_SCRIPTS))
+    from cizgisiz import _Cell, _group_span
+    assert _group_span(_Cell(143, 157, "Ara"), [100, 150, 200], 0, 5) is None
+    assert _group_span(_Cell(99, 201, "Genel toplam"), [100, 150, 200], 0, 5) == (0, 2)
+
+
+def test_scores_verify_change(tmp):
+    """Başlığın kapsadığı sütun sayısı sonradan değiştirilirse doğrulama reddeder."""
+    pdf = _paper(tmp, _scores)
+    md, _ = _convert(pdf, "--advanced")
+    path = pdf.parent / "sonuc" / "hiza.md"
+    args = [sys.executable, _SCRIPTS / "pdf2md.py", "verify", path, pdf]
+    check = subprocess.run(args, capture_output=True, encoding="utf-8")
+    assert check.returncode == 0, check.stdout + check.stderr
+    path.write_text(md.replace('colspan="2"', 'colspan="3"', 1), encoding="utf-8")
+    check = subprocess.run(args, capture_output=True, encoding="utf-8")
+    assert check.returncode != 0 and "Traceback" not in check.stderr
