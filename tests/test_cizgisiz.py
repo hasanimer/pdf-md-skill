@@ -146,3 +146,149 @@ def test_borderless_repeated_headers(tmp):
     lines = {i: [(x, y, x + 30, y + 10, text, 95) for x, text in zip((40, 100, 250, 310), row)]
              for i, (y, row) in enumerate(zip((25, 60, 95), rows))}
     assert not scan_grids(lines, 400, 140)
+
+
+def _horizontal(page, x=45, y=95, rows=_STOCK, *, marks=None, offset=0):
+    # Başlık ve en alt satır dışında her satıra çizgi gerekmez.
+    for step in marks if marks is not None else [0, 1, len(rows)]:
+        page.draw_line((x, y + 18 * step), (x + 235, y + 18 * step))
+    for i, row in enumerate(rows):
+        for j, item in enumerate(row):
+            if item:
+                shift = offset if i == 2 and j == 2 else 0
+                page.insert_text((x + 4 + j * 83 + shift, y + 12 + 18 * i), item, fontsize=9)
+
+
+def _paper(tmp, *draws):
+    path = Path(tmp) / "hiza.pdf"
+    with pymupdf.open() as doc:
+        for draw in draws:
+            page = doc.new_page()
+            page.insert_text((45, 65), "Tablo denemesi")
+            draw(page)
+            page.insert_text((45, 710), "Son kontrol")
+        doc.save(path)
+    return path
+
+
+def test_horizontal_beside_prose(tmp):
+    """Tablo ile aynı yükseklikteki sağ sütun tabloya katılmaz, tek kez yazılır."""
+    import csv
+    from openpyxl import load_workbook
+
+    def draw(page):
+        _horizontal(page)
+        for i in range(7):
+            page.insert_text((318, 107 + 18 * i), f"Bagimsiz aciklama satiri {i}", fontsize=9)
+    pdf = _paper(tmp, draw)
+    plain, report = _convert(pdf, "--tables")
+    assert report["counts"]["tables"] == 0 and "horizontal_table_pages" not in report
+    md, report = _convert(pdf, "--advanced")
+    assert report["horizontal_table_pages"] == [1] and not report["borderless_table_pages"]
+    assert report["counts"]["tables"] == 1 and "| Ankara |  | 90 |" in md
+    for i in range(7):
+        assert md.count(f"Bagimsiz aciklama satiri {i}") == 1, md
+    out = pdf.parent / "sonuc"
+    with (out / "hiza-tablo-001.csv").open(encoding="utf-8-sig", newline="") as f:
+        assert list(csv.reader(f)) == list(map(list, _STOCK))
+    book = load_workbook(out / "hiza.xlsx")
+    assert [tuple(c or "" for c in row) for row in book.active.values] == _STOCK
+    book.close()
+
+
+def test_horizontal_double_heading(tmp):
+    """Sayı sütunlarının alt başlıkları, ara çizgi ve eksik değer korunur."""
+    rows = [("Model", "Test", "Deney"), ("", "A", "B"), ("Kisa", "0,31", "-"),
+            ("Uzun", "0,55", "0,62"), ("Kontrol", "0,99", "0,93")]
+    pdf = _paper(tmp, lambda page: _horizontal(page, rows=rows, marks=[0, 2, 3, 5]))
+    md, report = _convert(pdf, "--borderless-tables")
+    assert report["horizontal_table_pages"] == [1]
+    assert "| Model | Test | Deney |\n| --- | --- | --- |\n|  | A | B |\n| Kisa | 0,31 | - |" in md, md
+    assert md.count("| Kontrol |") == 1
+
+
+def test_horizontal_neighbors(tmp):
+    """Aynı genişlikte alt alta veya yan yana tabloların hücreleri karışmaz."""
+    def draw(page):
+        _horizontal(page, 315, rows=[("Yer", "Tane"), ("Izmir", "31"), ("Kars", "42")])
+        _horizontal(page)
+        _horizontal(page, y=210, rows=[("Yil", "Adet"), ("2023", "20"), ("2024", "30")])
+    pdf = _paper(tmp, draw)
+    md, report = _convert(pdf, "--advanced")
+    assert report["counts"]["tables"] == 3, md
+    assert md.index("| Bursa |") < md.index("| Izmir |") < md.index("| 2023 |")
+    assert [item["columns"] for item in report["table_exports"]] == [3, 2, 2]
+
+
+def test_horizontal_ambiguous(tmp):
+    """Kayan sütun, çizgiyi kesen veri ve sayısız liste tabloya dönmez."""
+    pdf = _paper(tmp, lambda page: _horizontal(page, offset=26),
+                 lambda page: _horizontal(page, marks=[0, 1, 2.6, 4]),
+                 lambda page: _horizontal(page, rows=[("Ad", "Yer"), ("Ece", "Van"), ("Can", "Bursa")]))
+    md, report = _convert(pdf, "--advanced")
+    assert report["counts"]["tables"] == 0 and "horizontal_table_pages" not in report, md
+    assert md.count("1.250,40") == 2 and "Ece" in md
+
+
+def test_horizontal_drop(tmp):
+    pdf = _paper(tmp, _horizontal)
+    md, report = _convert(pdf, "--advanced", "--drop", "Ankara")
+    assert "Ankara" not in md and "Bursa" in md and "5,35" in md
+    assert report["table_fallback_pages"] == [1] and not report["table_exports"]
+    assert "horizontal_table_pages" not in report
+
+
+def test_horizontal_report(tmp):
+    """Çizgili tablo kaydı olmayan sayfalar, bozuk ve yinelenen sayfa numaraları reddedilir."""
+    sys.path.insert(0, str(_SCRIPTS))
+    from pdf2md import valid_report
+    pdf = _paper(tmp, _horizontal, lambda page: None)
+    _, report = _convert(pdf, "--advanced")
+    assert valid_report(report)
+    for bad in ([True], [-1], [2], [1, 1], "1", [[1]]):
+        assert not valid_report(dict(report, horizontal_table_pages=bad)), bad
+
+
+def test_horizontal_mixed_grids(tmp):
+    """Yatay çizgili tablonun yanındaki tam ızgarayı ikinci kez çıkarma."""
+    def draw(page):
+        _horizontal(page)
+        for y in (95, 113, 131, 149):
+            page.draw_line((315, y), (535, y))
+        for x in (315, 425, 535):
+            page.draw_line((x, 95), (x, 149))
+        for i, row in enumerate([("Urun", "Adet"), ("Defter", "125"), ("Kalem", "17")]):
+            for j, value in enumerate(row):
+                page.insert_text((325 + 110 * j, 107 + 18 * i), value, fontsize=9)
+    pdf = _paper(tmp, draw)
+    md, report = _convert(pdf, "--advanced")
+    assert report["counts"]["tables"] == 2 and report["horizontal_table_pages"] == [1], md
+    assert md.count("Defter") == md.count("Bursa") == 1
+    assert not report["table_fallback_pages"] and not report["borderless_table_pages"]
+
+
+def test_horizontal_crossing(tmp):
+    """İki adayın sınırını aşan metin bölünmez veya iki kez yazılmaz."""
+    def draw(page):
+        _horizontal(page)
+        _horizontal(page, 315)
+        page.insert_text((248, 125), "SINIRI GECEN YAZI", fontsize=9)
+    pdf = _paper(tmp, draw)
+    md, report = _convert(pdf, "--advanced")
+    assert not report["counts"]["tables"] and md.count("SINIRI GECEN YAZI") == 1, md
+    assert md.count("1.250,40") == 2
+
+
+def test_horizontal_figure_gap(tmp):
+    """Sağ sütundaki kısa etiketlerin arasında solda tablo devam ediyorsa bölgeyi kesme."""
+    def draw(page):
+        _horizontal(page)
+        for y, label in [(103, "Sekil A"), (144, "Sekil B")]:
+            page.insert_text((320, y), label, fontsize=7)
+        for i in range(5):
+            for x, word in [(45, "Soldaki"), (320, "Sagdaki")]:
+                page.insert_text((x, 177 + 14 * i), f"{word} aciklama metni {i} ve devam eden cumle", fontsize=9)
+    pdf = _paper(tmp, draw)
+    md, report = _convert(pdf, "--advanced")
+    assert report["column_order"] == [{"page": 1, "columns": 2}], md
+    assert md.index("| Bursa |") < md.index("Soldaki aciklama metni 4") < md.index("Sekil A") < md.index("Sagdaki"), md

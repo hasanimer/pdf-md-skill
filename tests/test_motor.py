@@ -588,6 +588,22 @@ def test_grids(tmp):
     assert first_page(drawn(tmp, frame), grids=True).grids == 0
 
 
+def test_horizontal_rules(tmp):
+    """Yalnız görünür, düz, kesim alanının içindeki çizgiler adaydır."""
+    def rules(page):
+        page.draw_line((200, 120), (60, 120))
+        page.draw_line((60, 130), (200, 130), color=(1, 1, 1))
+        page.draw_line((60, 140), (200, 140), stroke_opacity=0)
+        page.draw_line((60, 150), (200, 150), dashes="[3 2] 0")
+        page.draw_line((-20, 160), (200, 160))
+        page.draw_line((60, 170), (60, 270))
+    path = drawn(tmp, rules)
+    with pdfmotor.Document(path) as doc:
+        assert not doc.page(1).horizontal_rules
+        page = doc.page(1, grids=True)
+        assert page.horizontal_rules == [(120, 60, 200)] and not page.grids, page.horizontal_rules
+
+
 def test_grids_outside_the_crop(tmp):
     """Kesim alanının dışında kalan tablo sayılmaz; kenarında kesilen tablonun görünen bölümü sayılır."""
     def table(page):

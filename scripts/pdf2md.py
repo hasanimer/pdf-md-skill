@@ -250,11 +250,43 @@ def table_regions(page):
     return ordered
 
 
-def table_rows(page, join_tables=False, *, export=False):
+def horizontal_tables(page, bands, export=False):
+    """Yalnız doğrulanmış alanların parçalarını normal metin akışından ayır."""
+    from cizgisiz import horizontal_grid
+    result, total, used = [], 0, set()
+    for left, right, marks in bands:
+        top, bottom = marks[0], marks[-1]
+        pieces = [p for p in page.pieces if top <= p["base"] <= bottom
+                  and p["x1"] >= left and p["x0"] <= right]
+        if not pieces:
+            continue
+        local, _ = page_rows(pieces)
+        grid = horizontal_grid(local, left, right, marks)
+        if not grid:
+            continue
+        xs, ys = grid
+        total += (len(xs) - 1) * (len(ys) - 1)
+        if total > MAX_TABLE_CELLS:
+            return []
+        table = ruled_table(page, local, xs, ys, {}, export=export)
+        if table:
+            if any(id(p) in used for p in pieces):
+                return []
+            used.update(map(id, pieces))
+            local[0]["horizontal"] = True
+            result.append(((left, top, right, bottom), local, table, pieces))
+    return result
+
+
+def table_rows(page, join_tables=False, *, export=False, horizontal=()):
     """Görsel satırları oluşturmadan önce yan yana tabloların parçalarını ayır."""
+    blocks = [(box[1], local, table) for box, local, table, _ in horizontal]
+    used = {id(p) for _, _, _, pieces in horizontal for p in pieces}
     regions = table_regions(page)
     groups, outside, blocked = [[] for _ in regions], [], set()
     for piece in page.pieces:
+        if id(piece) in used:
+            continue
         mid = (piece["y0"] + piece["y1"]) / 2
         low, high = sorted((mid, piece["base"]))
         hits = [i for i, (_, (x0, y0, x1, y1), _) in enumerate(regions)
@@ -266,7 +298,7 @@ def table_rows(page, join_tables=False, *, export=False):
             if hits and any(s["text"].strip() for s in piece["spans"]):
                 blocked.update(hits)       # iki tabloyu kesen metni bölme, iki kez de yazma
 
-    blocks, uncertain = [], False
+    uncertain = False
     for i, ((top, _, grid), pieces) in enumerate(zip(regions, groups)):
         if i in blocked:
             outside.extend(pieces)
@@ -275,6 +307,9 @@ def table_rows(page, join_tables=False, *, export=False):
             table = ruled_table(page, local, *grid, join_tables=join_tables, export=export) if grid else None
             uncertain |= columns and table is None
             blocks.append((top, local, table))
+    if horizontal:
+        # Aynı üst kenardaki farklı tablo türlerinde de soldan sağa sırala.
+        blocks.sort(key=lambda block: (block[0], min(p["x0"] for p in block[1][0]["pieces"])))
     plain, multicol = page_rows(outside)
     blocks.extend((row["base"], [row], None) for row in plain)
     rows, tables = [], []
@@ -292,29 +327,38 @@ def read_pages(path, first, last, tables=False, join_tables=False, *, borderless
         for page in doc.pages(first, last, grids=tables):
             info = {"no": page.number, "rotated": page.rotated, "images": page.images,
                     "hidden": page.hidden, "broken": page.broken}
-            if page.grids:
-                info["grids"] = page.grids
-                rows, info["multicol"], info["tables"] = table_rows(page, join_tables, export=export)
+            bands, horizontal = [], []
+            if borderless and not page.broken and not page.rotated and len(page.horizontal_rules) >= 3:
+                from cizgisiz import horizontal_bands
+                bands = horizontal_bands(page.horizontal_rules, page.grid_bounds, page.pieces)
+                horizontal = horizontal_tables(page, bands, export)
+            boxes = page.grid_bounds + [box for box, *_ in horizontal]
+            if boxes:
+                info["grids"] = len(boxes)
+                rows, info["multicol"], info["tables"] = table_rows(page, join_tables, export=export,
+                                                                   horizontal=horizontal)
             else:
                 rows, info["multicol"] = page_rows(page.pieces)
             # Eksik çizgileri çizgisiz tablo sayma. Sağlam çizgili tabloların
             # önünde veya arkasındaki bağımsız listeleri de aynı geçişte işle.
-            clear = not page.broken and not page.rotated and len(info.get("tables", ())) == page.grids
+            clear = not page.broken and not page.rotated and len(info.get("tables", ())) == len(boxes)
             if borderless and rows and clear:
                 from cizgisiz import text_grids
-                tables = info.setdefault("tables", [])
-                for start, end, xs, ys in text_grids(rows, page.grid_bounds):
+                found = info.setdefault("tables", [])
+                # Çizgiyi kesen veya hizasız bir satırı ikinci kez çizgisiz tablo diye kabul etme.
+                protected = page.grid_bounds + [(a, ys[0], b, ys[-1]) for a, b, ys in bands]
+                for start, end, xs, ys in text_grids(rows, protected):
                     table = ruled_table(page, rows[start:end], xs, ys, {}, export=export)
                     if table:
                         rows[start]["borderless"] = True
-                        tables.append((start, end, *table))
-                if len(tables) > page.grids:
-                    tables.sort(key=lambda t: t[0])
-                    info["grids"] = len(tables)
+                        found.append((start, end, *table))
+                if len(found) > len(boxes):
+                    found.sort(key=lambda t: t[0])
+                    info["grids"] = len(found)
             if columns and rows and not page.broken:
                 # Tamamlanamayan bir çizim veya kenardaki dikey yazı sütunların ayrılmasını engellemez.
                 from sutunlar import order_columns
-                rows, count = order_columns(rows, info.setdefault("tables", []), page.grid_bounds)
+                rows, count = order_columns(rows, info.setdefault("tables", []), boxes)
                 if count:
                     info["columns"] = count
             lines = [build_line(r, page.number, page.height) for r in rows]
@@ -324,9 +368,10 @@ def read_pages(path, first, last, tables=False, join_tables=False, *, borderless
                         ln["column"] = (page.number, row["column"])
             if borderless:
                 for start, end, *_ in info.get("tables", ()):
-                    if not rows[start].get("borderless"):
+                    kind = "horizontal" if rows[start].get("horizontal") else "borderless"
+                    if not rows[start].get(kind):
                         continue
-                    lines[start]["borderless"] = True
+                    lines[start][kind] = True
                     for ln in lines[start:end]:
                         ln["in_grid"] = True
             if page.grids:
@@ -1031,8 +1076,9 @@ def table_lines(pages, info, keep_rx, drop_rx):
             first["block"]["layout"] = layout
             if plain is not None:
                 first["block"]["exports"] = [(plain, layout)]
-            if group[0].get("borderless"):
-                first["block"]["borderless"] = True
+            for kind in ("borderless", "horizontal"):
+                if group[0].get(kind):
+                    first["block"][kind] = True
             if edge and meta["grids"] == 1 and not any(rx.search(ln["text"]) for ln in group if ln["base"] < edge["header_end"]
                                 for rx in keep_rx):
                 first["block"]["edge"] = edge
@@ -1709,9 +1755,14 @@ def valid_page_options(report, in_range):
                 if (type(angle) not in (int, float) or not -5 <= angle <= 5
                         or type(item.get("contrast_stretched")) is not bool):
                     return False
-    pages = report.get("borderless_table_pages", [])
-    return (isinstance(pages, list) and all(map(in_range, pages)) and pages == sorted(set(pages))
-            and set(pages).issubset({t["page"] for t in report.get("tables", [])}.union(report.get("ocr_table_pages", []))))
+    text_pages = {t["page"] for t in report.get("tables", [])}
+    for key, allowed in (("horizontal_table_pages", text_pages),
+                         ("borderless_table_pages", text_pages.union(report.get("ocr_table_pages", [])))):
+        pages = report.get(key, [])
+        if not (isinstance(pages, list) and all(map(in_range, pages))
+                and pages == sorted(set(pages)) and set(pages) <= allowed):
+            return False
+    return True
 
 
 def valid_report(report):
@@ -2409,6 +2460,9 @@ def cmd_convert(args):
     if args.enhance_scans:
         report["scan_enhancements"] = st["enhancements"]
     if args.borderless_tables:
+        horizontal = sorted({b["page"] for b in blocks if b.get("horizontal")})
+        if horizontal:
+            report["horizontal_table_pages"] = horizontal
         report["borderless_table_pages"] = sorted({b["page"] for b in blocks if b.get("borderless")})
     if args.ocr:
         report.update(ocr_lang=args.ocr_lang or "tur", ocr_blocks=ocr_blocks, page_markers=args.page_markers)
@@ -2473,6 +2527,8 @@ def cmd_convert(args):
         enhanced = [c["page"] for c in st["enhancements"] if c["rotation_degrees"] or c["contrast_stretched"]]
         if enhanced:
             print(f"Tarama       : s. {page_list(enhanced)} eğim veya kontrast düzeltildi.")
+    if report.get("horizontal_table_pages"):
+        print(f"Yatay çizgili: s. {page_list(report['horizontal_table_pages'])} başlık ve sütun sınırlarını denetle.")
     if report.get("borderless_table_pages"):
         print(f"Çizgisiz     : s. {page_list(report['borderless_table_pages'])} sütun sınırlarını denetle.")
     if args.tables:
@@ -2609,9 +2665,16 @@ def reference_pages(pdf, first, last):
 def beside_table_text(pdf, page, original, count):
     """Poppler'ın sözcük kutularını PDF'ten yeniden bulunan ayrık tablolara yerleştir."""
     regions = table_regions(page)
-    if len(regions) != count or page.grids != count or any(grid is None for _, _, grid in regions):
+    if len(regions) != page.grids or any(grid is None for _, _, grid in regions):
         return None
     boxes = [box for _, box, _ in regions]
+    if len(boxes) < count and not page.rotated and page.horizontal_rules:
+        from cizgisiz import horizontal_bands
+        bands = horizontal_bands(page.horizontal_rules, page.grid_bounds, page.pieces)
+        boxes.extend(box for box, *_ in horizontal_tables(page, bands))
+        boxes.sort(key=lambda box: (box[1], box[0]))
+    if len(boxes) != count:
+        return None
     if not any(left[3] > right[1] for left, right in zip(boxes, boxes[1:])):
         return None
     words = word_boxes(pdf, page.number, original.split())
@@ -3191,7 +3254,7 @@ def main():
     c.add_argument("--ocr-fix-numbers", action="store_true",
                    help="OCR ve sayı kontrolünü aç, adet sütunundaki belirli okuma hatalarını ek okumalarla düzelt")
     c.add_argument("--enhance-scans", action="store_true", help="OCR öncesinde hafif eğimi ve zayıf kontrastı düzelt")
-    c.add_argument("--borderless-tables", action="store_true", help="hizalı sayısal sütunlardan çizgisiz tablo çıkar")
+    c.add_argument("--borderless-tables", action="store_true", help="hizalı sayısal sütunlardan çizgisiz veya yatay çizgili tablo çıkar")
     c.add_argument("--columns", action="store_true", help="metin sütunlarını soldan sağa, sütun içinde yukarıdan aşağı oku")
     c.add_argument("--export-tables", choices=["csv", "xlsx", "both"], help="tabloları CSV, Excel veya her iki biçimde yaz")
     c.add_argument("--advanced", action="store_true",

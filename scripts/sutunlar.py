@@ -144,17 +144,21 @@ def order_columns(rows, tables, boxes=()):
 
     pieces = [p for row in rows for p in row["pieces"] if _text(p)]
     span = max((p["x1"] for p in pieces), default=0) - min((p["x0"] for p in pieces), default=0)
-    region, cursor = [], 0
+    region, cursor, lowest = [], 0, None
 
     def add(row):
+        nonlocal lowest
         # Sayfa boyunca boş bir kuşak yeni bir düzeni veya dipnotu ayırabilir.
         # Böyle bir bölgede soldaki kısa dipnot sağ sütunun önüne geçmemeli.
         if region:
-            above = region[-1].get("rows", region[-1:])[-1]
             below = row.get("rows", [row])[0]
-            if below["base"] - above["base"] > 3 * max(above["size"], below["size"]):
+            if below["base"] - lowest["base"] > 3 * max(lowest["size"], below["size"]):
                 append(region.copy())
                 region.clear()
+        # Yan sütundaki kısa bir şekil etiketi, tablonun kapladığı alanı daraltmaz.
+        bottom = row.get("rows", [row])[-1]
+        if not region or bottom["base"] >= lowest["base"]:
+            lowest = bottom
         region.append(row)
 
     for i, (start, end, *_) in enumerate(list(tables)):

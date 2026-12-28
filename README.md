@@ -201,7 +201,7 @@ Her özelliği ayrı da kullanabilirsiniz. Hiçbirini seçmezseniz çıktı değ
 | Seçenek | Ne yapar | Kendiliğinden açtığı seçenekler |
 |---|---|---|
 | `--ocr-fix-numbers` | Adet sütunundaki belirli OCR hatalarını düzeltir | `--ocr`, `--tables`, `--ocr-check-numbers` |
-| `--borderless-tables` | Çizgisi olmayan, hizalı tabloları bulur | `--tables` |
+| `--borderless-tables` | Çizgisiz veya yatay çizgili, hizalı tabloları bulur | `--tables` |
 | `--enhance-scans` | Hafif eğik ve soluk taramaları okumadan önce düzeltir | `--ocr` |
 | `--columns` | İki veya üç sütunlu metni sütun sütun okur | |
 | `--export-tables csv`, `xlsx` veya `both` | Tabloları CSV, Excel veya iki biçimde yazar | `--tables` |
@@ -209,6 +209,10 @@ Her özelliği ayrı da kullanabilirsiniz. Hiçbirini seçmezseniz çıktı değ
 **Sayı düzeltme.** Yalnız eğik çizgi gibi okunan 7 rakamı için çalışır. Örneğin adet sütunundaki `13/2`, ek okumalar aynı sayıyı verirse `1372` olur. Sütun başlığı “Adet”, “Miktar”, “Tane”, “Qty”, “Quantity”, “Count” veya “Units” olmalı. Sayı 4 ile 12 basamak arasında olmalı ve aynı sütunda aynı uzunlukta en az üç güvenilir sayı bulunmalı. Tarihler, tutarlar, kodlar ve birleşik hücreli sütunlar değişmez. İlk okuma raporda kalır. Sayfa başına 64 okuma ve 10 saniye sınırı bu kontrolleri de kapsar.
 
 **Çizgisiz tablolar.** Başlık satırı ve en az iki veri satırı gerekir. Değerler sütunlarda hizalanmalı, en az bir sütun yalnız sayı içermeli. Uzun açıklamalı hücreler, iki satıra yayılan başlıklar ve sayısız listeler düz metin olarak kalır. Seçilebilir metinde tamamlanamayan bir çizim veya yan yazılmış metin varsa o sayfada çizgisiz tablo aranmaz. Yan yana iki metin sütunundan birinin içinde kalan çizgisiz tablo da algılanmaz.
+
+**Yatay çizgili tablolar.** Metni seçilebilen makalelerde `--borderless-tables` veya `--advanced` kullanın. Üst kenarı, başlığın altını ve alt kenarı işaretleyen aynı genişlikte en az üç yatay çizgi gerekir. Tablonun yanındaki paragraf hücrelere katılmaz. İki satırlı başlığın alt satırı aynı sütunlara hizalanıyorsa ayrı satır olarak korunur. Excel'de hesap yaparken bu satırı veri aralığından çıkarın.
+
+En az iki veri satırı ve en az bir sayısal sütun gerekir. Boş hücreler ve eksik değer yerine yazılmış kısa çizgiler korunur. Çizgi metni kesiyorsa, sütunlar çakışıyorsa veya sayfada döndürülmüş metin varsa bu yöntem uygulanmaz. Bu tablolar sayfa sınırında birleştirilmez. Taramalar için mevcut OCR kuralları geçerlidir.
 
 **Tarama düzeltme.** Sayfa görüntüsünü bellekte 5 dereceye kadar çevirir ve soluk yazının kontrastını artırır. PDF dosyasını değiştirmez. Bulanık yazıyı, kıvrılmış sayfayı ve yan duran taramayı düzeltmez.
 
@@ -221,6 +225,7 @@ Her özelliği ayrı da kullanabilirsiniz. Hiçbirini seçmezseniz çıktı değ
 | `column_order` | Sütun sırası değişen sayfalar ve sütun sayıları |
 | `scan_enhancements` | OCR ile okunan sayfalara uygulanan dönüş açısı ve kontrast işlemi |
 | `borderless_table_pages` | Çizgisiz tablo bulunan sayfalar |
+| `horizontal_table_pages` | Yatay çizgilerden tablo çıkarılan sayfalar. Tablo bulunmadığında bu alan yazılmaz |
 | `ocr_number_checks[].corrected` | Düzeltilen sayı. `first` ve `second` özgün okumaları gösterir. `support`, düzeltmeyi hangi okumanın desteklediğini belirtir |
 | `table_exports`, `export_sha256` | Dışa aktarılan tabloların kaynak sayfaları, boyutları, dosyaları ve içerik özetleri |
 
@@ -375,7 +380,7 @@ flowchart TD
 - `scripts/tarama_izgara.py` taranmış sayfadaki tablo çizgilerini bulur
 - `scripts/tarama_duzelt.py` taramanın eğimini ve kontrastını düzeltir
 - `scripts/sayi_ocr.py` adet sütunundaki OCR hatalarını ek okumalarla düzeltir
-- `scripts/cizgisiz.py` hizalı değerlerden çizgisiz tablo çıkarır
+- `scripts/cizgisiz.py` hizalı değerlerden çizgisiz veya yatay çizgili tablo çıkarır
 - `scripts/sutunlar.py` metin sütunlarını sıralar
 - `scripts/tablo_disa_aktar.py` Excel ve CSV dosyalarını hazırlar
 - `SKILL.md`: Claude Code'un izlediği adımlar
@@ -485,12 +490,12 @@ uv run scripts/pdf2md.py convert document.pdf output --advanced
 ```
 
 - `--ocr-fix-numbers` corrects a 7 misread as a slash in quantity columns, such as `13/2` to `1372`. Extra readings must agree, the number must have 4 to 12 digits, and the column needs at least three reliable numbers of the same length. Dates, amounts and codes are left alone. The report keeps the original readings.
-- `--borderless-tables` finds aligned tables with a header, at least two data rows and a numeric column. Long cell text, multi-line headers and tables inside one column of a multi-column page remain plain text.
+- `--borderless-tables` finds aligned tables with a header, at least two data rows and a numeric column. For selectable text, it also checks tables with matching top, header and bottom rules, even inside one text column. A second aligned header line stays in its own row. Exclude it from calculations. This method skips rotated text pages and ambiguous boundaries, and keeps tables on different pages separate. Fully borderless tables still need a single header row and a clear page layout.
 - `--enhance-scans` corrects skew up to 5 degrees and faint contrast in memory. It does not fix blur, curved pages or sideways scans.
 - `--columns` reads two or three text columns from left to right. Uncertain sections keep their original order. Check footnotes and captions.
 - `--export-tables csv|xlsx|both` writes one CSV per table or one Excel workbook with a sheet per table. Cells are stored as text, so convert them to numbers before calculating in Excel.
 
-`verify` also detects changes to the exported files. Edit copies in another folder. See the report fields `column_order`, `scan_enhancements`, `borderless_table_pages`, `ocr_number_checks` and `table_exports`.
+`verify` also detects changes to the exported files. Edit copies in another folder. See the report fields `column_order`, `scan_enhancements`, `borderless_table_pages`, `horizontal_table_pages`, `ocr_number_checks` and `table_exports`.
 
 ### Engine only: `pdfmotor`
 

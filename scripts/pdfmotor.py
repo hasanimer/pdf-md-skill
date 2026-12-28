@@ -40,13 +40,14 @@ class Page:
     rotated: yatay olmayan metinler. images: [(sayfanın kapladığı oranı, kimliği)]; kimlik alınamazsa None.
     hidden: görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı). grids: çizgili
     tablo adayı sayısı. grid_bounds: adayların alanı [(x0, y0, x1, y1), ...].
+    horizontal_rules: görünür, kesilmemiş yatay çizgiler [(y, x0, x1), ...].
     grid_boxes: tam ızgaraların sütun ve satır sınırları [(xs, ys), ...], artan sırada.
     merged_grids: yalnız birleşimli tablolar [(xs, ys, spans), ...]. spans sözlüğü her birleşimin
     sol üst (satır, sütun) konumunu (satır sayısı, sütun sayısı) ile eşler. Konumlar sıfırdan başlar.
     broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur, boyutu A4 varsayılır.
     """
     __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids",
-                 "grid_bounds", "grid_boxes", "merged_grids", "broken")
+                 "grid_bounds", "grid_boxes", "merged_grids", "horizontal_rules", "broken")
 
 
 def _bare(name, ret=None, *args):
@@ -193,7 +194,7 @@ class Document:
         """Bir sayfanın metni. grids: çizgili tabloları say, hücre sınırlarını ve birleşimleri bul. Olmayan sayfa IndexError yükseltir."""
         out = Page()
         out.number, out.pieces, out.rotated, out.images, out.hidden, out.grids = number, [], [], [], 0, 0
-        out.grid_bounds, out.grid_boxes, out.merged_grids = [], [], []
+        out.grid_bounds, out.grid_boxes, out.merged_grids, out.horizontal_rules = [], [], [], []
         out.width, out.height, out.broken = 595.0, 842.0, False
         try:
             page = self._load(number)
@@ -207,7 +208,7 @@ class Document:
             out.images = [_image(o, view, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_IMAGE]
             if grids:
                 paths = [(o, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_PATH]
-                out.grid_bounds, out.grid_boxes, out.merged_grids = _grids(view, paths)
+                out.grid_bounds, out.grid_boxes, out.merged_grids, out.horizontal_rules = _grids(view, paths)
                 out.grids = len(out.grid_bounds)
             texts = [o for o, kind, _ in leaves if kind == c.FPDF_PAGEOBJ_TEXT]
             unseen = {_address(o) for o in texts if _mode(o) == c.FPDF_TEXTRENDERMODE_INVISIBLE}
@@ -979,4 +980,5 @@ def _grids(view, paths):
             merged.append((xs, ys, spans))
         else:
             boxes.append((xs, ys))
-    return bounds, boxes, merged
+    rules = [] if limited else [(y, a, b) for y, a, b, drawn, clipped in across if drawn and not clipped]
+    return bounds, boxes, merged, rules

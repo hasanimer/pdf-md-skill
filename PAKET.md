@@ -53,6 +53,7 @@ with Document("belge.pdf") as doc:
 | `images` | `[(görselin sayfada kapladığı oran, kimlik)]`. Kimlik, piksel boyutları ve ham görsel verisinin SHA-256 özetinden oluşur. Veri okunamıyorsa veya 32 MiB'ı aşıyorsa kimlik `None` olur. İki `None` değeri görsellerin aynı olduğunu kanıtlamaz |
 | `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
 | `grids` | çizgili tablo adayı sayısı. `grids=True` istenmediyse 0 |
+| `horizontal_rules` | Geliştirme sürümünde `grids=True` ile görünen yatay çizgiler `[(y, x0, x1), ...]`. Tek başına tablo anlamına gelmez. PyPI 0.4.0 bu alanı içermez |
 | `grid_bounds` | adayların dış sınırları `[(x0, y0, x1, y1), ...]`. Birleşik hücreli tabloları da kapsayabilir |
 | `grid_boxes` | birleşimsiz tam ızgaralar için `[(xs, ys), ...]`. `xs` sütun sınırlarını, `ys` satır sınırlarını artan sırada verir |
 | `merged_grids` | dikdörtgen birleşimleri olan tablolar için `[(xs, ys, spans), ...]`. `spans` sözlüğü sol üst hücrenin `(satır, sütun)` konumunu kapladığı `(satır sayısı, sütun sayısı)` ile eşler. Konumlar sıfırdan başlar |
@@ -60,7 +61,7 @@ with Document("belge.pdf") as doc:
 
 Her parça `x0`, `y0`, `x1`, `y1`, `base` (taban çizgisi), `size` ve `spans` taşır; her span `text`, `size`, `font`, `bold` ve `ital`. Koordinatlar punto cinsindendir, başlangıç noktası sayfanın göründüğü yöndeki sol üst köşesidir. Parçalar dosyadaki çizim sırasındadır.
 
-`merged_grids` alanı 0.4.0 ile eklendi. `grids=True` verilmediyse üç tablo listesi de boştur. Örneğin `{(0, 0): (1, 3), (1, 0): (2, 1)}` ilk satırda üç sütunluk başlık ve ikinci satırdan itibaren ilk sütunda iki satırlık birleşim anlamına gelir.
+`merged_grids` alanı 0.4.0 ile eklendi. `grids=True` verilmediyse tablo ve çizgi listeleri boştur. Örneğin `{(0, 0): (1, 3), (1, 0): (2, 1)}` ilk satırda üç sütunluk başlık ve ikinci satırdan itibaren ilk sütunda iki satırlık birleşim anlamına gelir.
 
 ```python
 from pdfmotor import Document
@@ -89,7 +90,7 @@ Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFiu
 
 - `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
-- Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. For grids with merged cells, `page.merged_grids` (added in 0.4.0) gives `(xs, ys, spans)` triples. Each entry in `spans` maps a zero-based top-left `(row, column)` to `(rowspan, colspan)`. All three lists default to empty. Assign text to the cells separately. A completely missing edge may be indistinguishable from a merge.
+- Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. For grids with merged cells, `page.merged_grids` (added in 0.4.0) gives `(xs, ys, spans)` triples. Each entry in `spans` maps a zero-based top-left `(row, column)` to `(rowspan, colspan)`. The development version also exposes horizontal strokes in `page.horizontal_rules` as `(y, x0, x1)` triples. This field is absent from PyPI 0.4.0. All lists default to empty. Assign text to the cells separately. A completely missing edge may be indistinguishable from a merge.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
 - `doc.truncated` checks for the final record's `%%EOF` marker. `doc.save_visible(path)` raises `ValueError` if the destination points to the source PDF, including through a link.
 - `page.images` contains pairs of page coverage and image identity. The identity uses pixel dimensions and a SHA-256 digest of the raw image data. Treat `None` as unknown when the data is unavailable or exceeds 32 MiB.
