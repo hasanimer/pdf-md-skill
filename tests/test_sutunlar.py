@@ -216,3 +216,158 @@ def test_columns_verify_with_table(tmp):
     path.write_text(md.replace("PB3 bu metin burada", ""), encoding="utf-8")
     result = subprocess.run(check, capture_output=True, encoding="utf-8")
     assert result.returncode == 1 and "BAŞARISIZ" in result.stdout, result.stdout + result.stderr
+
+
+def test_columns_indented_gutter(tmp):
+    """Sağdaki girinti soldaki uzun satıra yer açar. Gerçek bir dar aralık bölünmez."""
+    for indent in (14, 0):
+        pdf = Path(tmp) / str(indent) / "ornek.pdf"
+        pdf.parent.mkdir()
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            _columns(page, "P", [45, 320], 110)
+            text = "Sol sutunun daha uzun son satiri"
+            page.insert_text((309 - pymupdf.get_text_length(text), 195), text)
+            page.insert_text((320 + indent, 195), "Sag tarafta yeni paragraf")
+            _columns(page, "K", [45, 320], 212)
+            doc.save(pdf)
+        md, _ = _convert(pdf, "--columns")
+        assert md.count(text) == md.count("Sag tarafta") == 1
+        if indent:
+            assert md.index(text) < md.index("KA4") < md.index("PB0") < md.index("Sag tarafta"), md
+        else:
+            assert md.index("PB4") < md.index(text) < md.index("Sag tarafta") < md.index("KA0"), md
+
+
+def _illustration(pdf, caption, right):
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        x, body = (320, 45) if right else (45, 320)
+        for i in range(9):
+            y = 110 + i * 15
+            page.insert_text((body, y), f"YA{i} Aciklama bu sutunda devam eder")
+            if i < 7:
+                for j in range(3):
+                    page.insert_text((x + j * 55, y), f"X{j}{i}", fontsize=6)
+        page.insert_text((x, 218), caption, fontsize=10)
+        doc.save(pdf)
+
+
+def test_columns_numbered_figure(tmp):
+    """Şeklin küçük etiketleri ve açıklaması karşı sütunun metnini kesmez."""
+    for i, caption in enumerate(("Figure 4. Steps", "Grafik 2. Veri", "Fig. 5 Results")):
+        pdf = Path(tmp) / str(i) / "ornek.pdf"
+        pdf.parent.mkdir()
+        right = i == 1
+        _illustration(pdf, caption, right)
+        md, info = _convert(pdf, "--columns")
+        assert info["column_order"] == [{"page": 1, "columns": 2}], md
+        assert sorted(re.findall(r"X\d\d", md)) == [f"X{j}{k}" for j in range(3) for k in range(7)]
+        assert _markers(md) == [f"YA{k}" for k in range(9)]
+        if right:
+            assert md.index("YA8") < md.index("X00") < md.index(caption), md
+        else:
+            assert md.index("X26") < md.index(caption) < md.index("YA0"), md
+
+
+def test_columns_no_figure_guess(tmp):
+    pdf = Path(tmp) / "ornek.pdf"
+    _illustration(pdf, "Figure without a number", False)
+    default, _ = _convert(pdf)
+    md, info = _convert(pdf, "--columns")
+    assert not info["column_order"] and md == default
+
+
+def test_columns_clipped_frame(tmp):
+    """Sayfa dışına taşan beyaz kenarlar sütunları kilitlemez. Gerçek bir yatay sınır korunur."""
+    for wide in (False, True):
+        pdf = Path(tmp) / str(wide) / "ornek.pdf"
+        pdf.parent.mkdir()
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            for x in (40, 180, 510):
+                page.draw_line((x, -20), (x, 240), color=(1, 1, 1))
+            for y in (90, 198, 240):
+                page.draw_line((40, y), (510, y), color=(1, 1, 1))
+            page.draw_line((40, 95), (510 if wide else 180, 95))
+            expected = _columns(page, "P", [50, 330], 113)
+            doc.save(pdf)
+        md, info = _convert(pdf, "--advanced")
+        assert not info["counts"]["tables"]
+        assert _markers(md) == ([f"P{a}{k}" for k in range(5) for a in "AB"] if wide else expected), md
+
+
+def _label_pair():
+    def piece(x, y, size, text):
+        return dict(x0=x, x1=x+5, base=y, size=size, y0=y-size, y1=y+1, spans=[{"text": text}])
+
+    def row(parts):
+        return {**{k: parts[0][k] for k in ("base", "size", "y0", "y1")}, "pieces": parts}
+
+    upper = row([piece(x, 110, 10, "E") for x in (50, 80, 110)])
+    lower = row([piece(x, 114, 7, str(i)) for i, x in enumerate((55, 85, 115))])
+    return upper, lower
+
+
+def test_columns_label_pairs(tmp):
+    """Birleşen şekilden sonra gelen tablo yine doğru satırdan başlar."""
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import order_columns
+    upper, lower = _label_pair()
+    rows = [upper, lower, *_label_pair()]
+    tables = [(2, 4, "depo")]
+    out, _ = order_columns(rows, tables, [(40, 90, 130, 150)])
+    assert tables == [(1, 3, "depo")] and out[1:] == rows[2:]
+    assert [p["spans"][0]["text"] for p in out[0]["pieces"]] == list("E0E1E2")
+    assert sorted(id(p) for r in rows for p in r["pieces"]) == sorted(id(p) for r in out for p in r["pieces"])
+
+
+def test_columns_keep_uncertain_labels(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import order_columns
+    for case in ("outside", "partial", "twice", "gap", "overlap", "size", "different"):
+        upper, lower = _label_pair()
+        boxes = [(40, 90, 130, 150)]
+        if case == "outside":
+            boxes = []
+        elif case == "partial":
+            boxes = [(40, 90, 110, 150)]
+        elif case == "twice":
+            upper["twice"] = ["E"]
+        elif case == "gap":
+            lower["pieces"][1]["x0"] += 2
+        elif case == "overlap":
+            lower["pieces"][1]["x0"] -= 2
+        elif case == "size":
+            lower["pieces"][1]["size"] = 10
+        else:
+            upper["pieces"][1]["spans"][0]["text"] = "Z"
+        rows = [upper, lower]
+        assert order_columns(rows, [], boxes) == (rows, 0), case
+
+
+def test_columns_label_prefix(tmp):
+    """İki satırlı açıklamanın ilk parçası içerik akışında en sonda olabilir."""
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import order_columns
+    upper, lower = _label_pair()
+    for row, word in ((upper, "Position"), (lower, "Embeddings")):
+        row["pieces"].append({**row["pieces"][0], "x0": 12, "x1": 42, "spans": [{"text": word}]})
+    out, _ = order_columns([upper, lower], [], [(10, 90, 130, 150)])
+    assert [[p["spans"][0]["text"] for p in r["pieces"]] for r in out] == [
+        ["Position"], ["Embeddings", *"E0E1E2"]]
+
+
+def test_columns_alone_respects_table(tmp):
+    pdf = Path(tmp) / "ornek.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for x in (40, 280, 530):
+            page.draw_line((x, 100), (x, 185))
+        for y in range(100, 186, 17):
+            page.draw_line((40, y), (530, y))
+        _columns(page, "K", [50, 330], 112)
+        doc.save(pdf)
+    md, info = _convert(pdf, "--columns")
+    assert not info["column_order"] and "tables" not in info["counts"]
+    assert _markers(md) == [f"K{a}{k}" for k in range(5) for a in "AB"]

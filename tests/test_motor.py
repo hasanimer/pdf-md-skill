@@ -62,6 +62,34 @@ def texts(page):
     return ["".join(s["text"] for s in p["spans"]) for p in page.pieces]
 
 
+def test_column_barriers(tmp):
+    def frame(page):
+        for x in (40, 210, 520):
+            page.draw_line((x, -50), (x, 270), color=(1, 1, 1))
+        for y in (50, 150, 270):
+            page.draw_line((40, y), (520, y), color=(1, 1, 1))
+        page.draw_line((40, 130), (210, 130))
+
+    path = drawn(tmp, frame)
+    assert not first_page(path).column_barriers
+    page = first_page(path, grids=True)
+    assert page.grid_bounds == [(40, 0, 520, 270)] and not page.grid_boxes
+    assert page.column_barriers == [(40, 0, 210, 270)]
+    assert page.horizontal_rules == [(130, 40, 210)]
+
+
+def test_column_barriers_visible_vertical(tmp):
+    def frame(page):
+        for x in (40, 210, 520):
+            page.draw_line((x, -50), (x, 270), color=(1, 1, 1))
+        for y in (50, 150, 270):
+            page.draw_line((40, y), (520, y), color=(1, 1, 1))
+        page.draw_line((210, 50), (210, 270), dashes="[3 2] 0")
+
+    page = first_page(drawn(tmp, frame), grids=True)
+    assert page.grid_bounds == page.column_barriers == [(40, 0, 520, 270)]
+
+
 def test_turkish_letters_of_missing_font(tmp):
     """Gömülü olmayan yazı tipinde genişliği sıfır verilmiş İ, ş, ğ kaybolmaz ve yerinde kalır."""
     widths = " ".join("0" if code in (208, 221, 222, 240, 253, 254) else "500" for code in range(32, 256))

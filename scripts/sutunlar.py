@@ -1,4 +1,5 @@
 """Açıkça ayrılmış metin sütunlarını, başlık ve tablo sınırlarını geçmeden sırala."""
+import re
 from collections import Counter
 from math import isfinite
 from statistics import median
@@ -38,6 +39,30 @@ def _boxed(row, gutter, size, boxes):
                and any(p["x0"] <= x1 and p["x1"] >= x0 for p in row["pieces"]) for x0, y0, x1, y1 in boxes)
 
 
+_CAPTION = re.compile(r"^(?:şekil|grafik|figure|fig\.?|chart)\s+\d+\b", re.I)
+
+
+def _figure(side, opposite, size):
+    """Karşı sütun boyunca uzanan küçük etiketlerin altında numaralı açıklama ara."""
+    if len(side) < 5 or len(opposite) < 6:
+        return False
+    labels = []
+    for row in side:
+        pieces = row["pieces"]
+        if "rows" in row:
+            labels.clear()
+        elif row["size"] <= 0.75 * size and all(len(_text(p)) <= 28 for p in pieces):
+            labels.append(row["base"])
+        else:
+            if (len(labels) >= 4 and labels[-1] - labels[0] >= 3 * size
+                    and row["base"] - labels[-1] <= 3 * size
+                    and _CAPTION.match(" ".join(_text(p) for p in sorted(pieces, key=lambda p: p["x0"])))
+                    and sum(labels[0] - size <= y <= row["base"] for y in opposite) >= 4):
+                return True
+            labels.clear()
+    return False
+
+
 def _split(rows, gutter, size, boxes=()):
     """Bütün satırları kesmeden yalnız iki yanda da yeterli düzyazı olan bölgeleri ayır."""
     groups, left, right, original = [], [], [], []
@@ -48,7 +73,8 @@ def _split(rows, gutter, size, boxes=()):
         # Sütunun içindeki tablo satırları ne sütun kanıtıdır ne de sütunu çürütür.
         texts = [[r for r in side if "rows" not in r and not _valued(r["pieces"], size)] for side in (left, right)]
         lines = [[r["base"] for r in side if _prose(r["pieces"], size)] for side in texts]
-        if (min(map(len, lines)) >= 3 and min(map(max, lines)) - max(map(min, lines)) >= 2 * size
+        figure = _figure(left, lines[1], size) or _figure(right, lines[0], size)
+        if figure or (min(map(len, lines)) >= 3 and min(map(max, lines)) - max(map(min, lines)) >= 2 * size
                 and all(2 * len(prose) >= len(side) for prose, side in zip(lines, texts))):
             groups.append((left.copy(), right.copy()))
             score += sum(map(len, lines)) + min(map(len, lines))
@@ -61,6 +87,12 @@ def _split(rows, gutter, size, boxes=()):
     for row in rows:
         a = [p for p in row["pieces"] if p["x1"] <= gutter - 0.55 * size]
         b = [p for p in row["pieces"] if p["x0"] >= gutter + 0.55 * size]
+        # Sağ sütun girintiliyse sol satır olağan sınırı az aşabilir.
+        # İki metin arasında yine tam bir sütun aralığı kalmalı.
+        if b and len(a) + len(b) < len(row["pieces"]) and "rows" not in row:
+            edge = min(gutter, min(p["x0"] for p in b) - 1.1 * size)
+            if edge > gutter - 0.55 * size:
+                a = [p for p in row["pieces"] if p["x1"] <= edge]
         # Sayfanın tamamına yayılan metin, tek başına büyük başlık ve görünmeyen boş satır bölgeyi bitirir.
         if (len(a) + len(b) != len(row["pieces"]) or row.get("twice") or not any(map(_text, row["pieces"]))
                 or (not a or not b) and row["size"] > 1.25 * size and "rows" not in row
@@ -84,6 +116,10 @@ def _regions(rows, boxes=(), limit=4):
     if len(pieces) < 6 or len(pieces) > 5000:
         return [rows], 1
     size = max(1, median(p["size"] for p in pieces))
+    # Bir şeklin çok sayıdaki küçük etiketi gövde puntosunu düşürmesin.
+    body = [p["size"] for p in pieces if len(_text(p)) >= 16]
+    if len(body) >= 8 and (body_size := median(body)) > 1.25 * size:
+        size = body_size
     # Küçük girintiler veya farklı harflerin yan boşlukları aynı başlangıcı birkaç
     # punto oynatabilir. Bir kümenin sol kenarı her satır için güvenli sınırdır.
     starts = Counter()
@@ -113,6 +149,45 @@ def _regions(rows, boxes=(), limit=4):
             remaining -= n
         count = max(count, limit - remaining)
     return output, count
+
+
+def _label_rows(upper, lower, boxes):
+    """Aynı çizim içinde E E E / 1 2 3 gibi ayrılmış etiketler yan yana mı?"""
+    if ("rows" in upper or "rows" in lower or upper.get("twice") or lower.get("twice")
+            or not 0 < lower["base"] - upper["base"] <= 0.65 * upper["size"]
+            or min(len(upper["pieces"]), len(lower["pieces"])) < 2):
+        return None
+    pieces = sorted(upper["pieces"] + lower["pieces"], key=lambda p: p["x0"])
+    right = max(p["x1"] for p in pieces)
+    if not any(x0 - 1 <= pieces[0]["x0"] and right <= x1 + 1
+               and y0 <= upper["base"] <= lower["base"] <= y1 for x0, y0, x1, y1 in boxes):
+        return None
+    # İlk sütunda iki satıra yayılmış bir açıklama bulunabilir.
+    top = {id(p) for p in upper["pieces"]}
+    prefix = []
+    if (abs(pieces[0]["x0"] - pieces[1]["x0"]) <= 1
+            and all(_text(p).isalpha() for p in pieces[:2])
+            and pieces[0]["x1"] > pieces[1]["x0"] + 1 and id(pieces[0]) in top
+            and id(pieces[1]) not in top and pieces[0]["x1"] < pieces[2]["x0"]):
+        prefix = [_subrow(upper, pieces[:1])]
+        pieces = pieces[1:]
+    if any(len(_text(p)) > 12 or len(_text(p).split()) > 1 for p in pieces):
+        return None
+    matches, across = Counter(), set()
+    for a, b in zip(pieces, pieces[1:]):
+        gap = b["x0"] - a["x1"]
+        if gap < -0.12 * a["size"]:
+            return None
+        if (a["size"] > 0 and gap <= 0.12 * a["size"]
+                and 0.45 <= b["size"] / a["size"] <= 0.8
+                and 0.2 <= (b["base"] - a["base"]) / a["size"] <= 0.55
+                and len(_text(a)) == 1 and _text(a).isalpha() and _text(b)):
+            matches[_text(a)] += 1
+            if id(a) in top and id(b) not in top:
+                across.add(_text(a))
+    if not any(matches[ch] >= 3 for ch in across) or 4 * sum(matches.values()) < len(pieces):
+        return None
+    return prefix + [{**upper, "pieces": pieces}]
 
 
 def order_columns(rows, tables, boxes=()):
@@ -155,6 +230,11 @@ def order_columns(rows, tables, boxes=()):
             if below["base"] - lowest["base"] > 3 * max(lowest["size"], below["size"]):
                 append(region.copy())
                 region.clear()
+            elif boxes and (joined := _label_rows(region[-1], row, boxes)):
+                region[-1:] = joined
+                if row["base"] >= lowest["base"]:
+                    lowest = row
+                return
         # Yan sütundaki kısa bir şekil etiketi, tablonun kapladığı alanı daraltmaz.
         bottom = row.get("rows", [row])[-1]
         if not region or bottom["base"] >= lowest["base"]:

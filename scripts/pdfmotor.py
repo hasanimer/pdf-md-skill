@@ -40,6 +40,7 @@ class Page:
     rotated: yatay olmayan metinler. images: [(sayfanın kapladığı oranı, kimliği)]; kimlik alınamazsa None.
     hidden: görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı). grids: çizgili
     tablo adayı sayısı. grid_bounds: adayların alanı [(x0, y0, x1, y1), ...].
+    column_barriers: sütunları ayırırken bölünmemesi gereken çizim alanları.
     horizontal_rules: görünür, kesilmemiş yatay çizgiler [(y, x0, x1), ...].
     grid_boxes: tam ızgaraların sütun ve satır sınırları [(xs, ys), ...], artan sırada.
     merged_grids: yalnız birleşimli tablolar [(xs, ys, spans), ...]. spans sözlüğü her birleşimin
@@ -47,7 +48,7 @@ class Page:
     broken: sayfa bozuk olduğu için okunamadı; öbür alanlar boştur, boyutu A4 varsayılır.
     """
     __slots__ = ("number", "width", "height", "pieces", "rotated", "images", "hidden", "grids",
-                 "grid_bounds", "grid_boxes", "merged_grids", "horizontal_rules", "broken")
+                 "grid_bounds", "grid_boxes", "merged_grids", "horizontal_rules", "column_barriers", "broken")
 
 
 def _bare(name, ret=None, *args):
@@ -201,6 +202,7 @@ class Document:
         out = Page()
         out.number, out.pieces, out.rotated, out.images, out.hidden, out.grids = number, [], [], [], 0, 0
         out.grid_bounds, out.grid_boxes, out.merged_grids, out.horizontal_rules = [], [], [], []
+        out.column_barriers = []
         out.width, out.height, out.broken = 595.0, 842.0, False
         try:
             page = self._load(number)
@@ -214,7 +216,8 @@ class Document:
             out.images = [_image(o, view, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_IMAGE]
             if grids:
                 paths = [(o, form) for o, kind, form in leaves if kind == c.FPDF_PAGEOBJ_PATH]
-                out.grid_bounds, out.grid_boxes, out.merged_grids, out.horizontal_rules = _grids(view, paths)
+                (out.grid_bounds, out.grid_boxes, out.merged_grids, out.horizontal_rules,
+                 out.column_barriers) = _grids(view, paths)
                 out.grids = len(out.grid_bounds)
             texts = [o for o, kind, _ in leaves if kind == c.FPDF_PAGEOBJ_TEXT]
             unseen = {_address(o) for o in texts if _mode(o) == c.FPDF_TEXTRENDERMODE_INVISIBLE}
@@ -897,12 +900,14 @@ def _grids(view, paths):
     color = [ctypes.c_uint() for _ in range(4)]
     across, down, limited = [], [], False
     short_h, short_v = [], []
+    strokes = set()
     for obj, form in paths:
         m = c.FS_MATRIX()
         c.FPDFPageObj_GetMatrix(obj, m)
         drawn = (c.FPDFPath_GetDrawMode(obj, fill, stroke) and stroke.value
                  and c.FPDFPageObj_GetStrokeColor(obj, *color) and color[3].value
-                 and any(channel.value < 255 for channel in color[:3]) and c.FPDFPageObj_GetDashCount(obj) == 0)
+                 and any(channel.value < 255 for channel in color[:3]))
+        dotted = drawn and c.FPDFPageObj_GetDashCount(obj) != 0
         count = c.FPDFPath_CountSegments(obj)
         limited |= count > 2000
         prev = start = None
@@ -927,7 +932,9 @@ def _grids(view, paths):
                     else:
                         lines = short_h if level else short_v
                     if len(lines) < 1500:
-                        lines.append((at, low, high, drawn, clipped))
+                        lines.append((at, low, high, drawn and not dotted, clipped))
+                        if drawn:
+                            strokes.add(id(lines[-1]))
                     else:
                         limited = True
             prev = point
@@ -958,14 +965,25 @@ def _grids(view, paths):
     sets = collections.defaultdict(lambda: ([], []))
     for i, line in enumerate(across + down):
         sets[find(i)][i >= len(across)].append(line)
-    bounds, candidates = [], []
+    bounds, candidates, barriers = [], [], []
     for pair in sets.values():
         if any(len({round(line[0] / 3) for line in lines}) < 3 for lines in pair):
             continue
         # Tam hücre düzeni belirlenemese de tabloyu üstbilgiden ayıran alanı koru.
         bounds.append((min(ln[1] for ln in pair[0]), min(ln[1] for ln in pair[1]),
                        max(ln[2] for ln in pair[0]), max(ln[2] for ln in pair[1])))
-        if limited or any(line[4] for lines in pair for line in lines):
+        # Sayfa dışına uzanan görünmez çerçeve, yan yana iki şekli ve
+        # altlarındaki metni tek tablo gibi çevreleyebilir. Sadece kısa
+        # dikey işaretler varsa sütunları geçen yatay çizgileri koru.
+        clipped = any(line[4] for lines in pair for line in lines)
+        _, top, _, bottom = bounds[-1]
+        short = min(15, (bottom - top) / 10)
+        if (not limited and any(line[4] and id(line) not in strokes for line in pair[1])
+                and all(line[2] - line[1] <= short for line in pair[1] if id(line) in strokes)):
+            barriers.extend((line[1], top, line[2], bottom) for line in pair[0] if id(line) in strokes)
+        else:
+            barriers.append(bounds[-1])
+        if limited or clipped:
             continue        # çizimin yalnız bir bölümüne bakarak hücre sınırı çıkarılmaz
         h, v = map(_grid_axis, pair)
         if not h or not v or (len(h) - 1) * (len(v) - 1) > 10000:
@@ -992,4 +1010,4 @@ def _grids(view, paths):
         else:
             boxes.append((xs, ys))
     rules = [] if limited else [(y, a, b) for y, a, b, drawn, clipped in across if drawn and not clipped]
-    return bounds, boxes, merged, rules
+    return bounds, boxes, merged, rules, barriers

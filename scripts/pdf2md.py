@@ -328,7 +328,7 @@ def read_pages(path, first, last, tables=False, join_tables=False, *, borderless
     """Sayfaların satırları ve özellikleri: [(satırlar, {no, rotated, multicol, images, hidden})]."""
     out = []
     with Document(path) as doc:
-        for page in doc.pages(first, last, grids=tables, table_gaps=borderless):
+        for page in doc.pages(first, last, grids=tables or columns, table_gaps=borderless):
             info = {"no": page.number, "rotated": page.rotated, "images": page.images,
                     "hidden": page.hidden, "broken": page.broken}
             bands, horizontal = [], []
@@ -336,7 +336,7 @@ def read_pages(path, first, last, tables=False, join_tables=False, *, borderless
                 from cizgisiz import horizontal_bands
                 bands = horizontal_bands(page.horizontal_rules, page.grid_bounds, page.pieces)
                 horizontal = horizontal_tables(page, bands, export)
-            boxes = page.grid_bounds + [box for box, *_ in horizontal]
+            boxes = page.grid_bounds + [box for box, *_ in horizontal] if tables else []
             if boxes:
                 info["grids"] = len(boxes)
                 rows, info["multicol"], info["tables"] = table_rows(page, join_tables, export=export,
@@ -362,7 +362,8 @@ def read_pages(path, first, last, tables=False, join_tables=False, *, borderless
             if columns and rows and not page.broken:
                 # Tamamlanamayan bir çizim veya kenardaki dikey yazı sütunların ayrılmasını engellemez.
                 from sutunlar import order_columns
-                rows, count = order_columns(rows, info.setdefault("tables", []), boxes)
+                barriers = page.column_barriers + [box for box, *_ in horizontal]
+                rows, count = order_columns(rows, info.setdefault("tables", []), barriers)
                 if count:
                     info["columns"] = count
             lines = [build_line(r, page.number, page.height) for r in rows]
