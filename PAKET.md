@@ -24,7 +24,7 @@ with Document("belge.pdf") as doc:
 ## Neyi farklı yapar
 
 - Gömülü olmayan yazı tiplerinde kaybolan `İ`, `ş`, `ğ` harflerini geri getirir.
-- Depodaki geliştirme sürümü, yatay metinde sesli harfin ortasına ayrı bir nesne olarak basılmış iki nokta (`¨`) ve akut aksanı (`´`) aynı yazı tipi ve puntoda tek bir eşleşme varsa birleştirir. Noktasız `ı` için işareti birleşen Unicode karakteriyle taşır. Bu özellik PyPI 0.4.0 sürümünde yoktur.
+- 0.5.0 sürümü, yatay metinde sesli harfin ortasına ayrı bir nesne olarak basılmış iki nokta (`¨`) ve akut aksanı (`´`) aynı yazı tipi ve puntoda tek bir eşleşme varsa birleştirir. Noktasız `ı` için işareti birleşen Unicode karakteriyle taşır.
 - Satır sonu tiresini yumuşak tireden (`\xad`) ayırır, satır sonu boşluğunu korur.
 - Doldurulmuş form alanlarını ve sayfaya yazılmış notları sayfanın metni olarak okur.
 - Görünmez OCR katmanını, döndürülmüş metni, görselleri ve çizgili tabloları bildirir.
@@ -36,8 +36,8 @@ with Document("belge.pdf") as doc:
 | | |
 |---|---|
 | `len(doc)` | sayfa sayısı |
-| `doc.page(n, grids=False)` | `n`. sayfa (1'den başlar); `grids=True` çizgili tabloları da sayar. Olmayan sayfada `IndexError` yükselir |
-| `doc.pages(first=1, last=None, grids=False)` | sayfalar, sırayla |
+| `doc.page(number, grids=False, *, table_gaps=False)` | Sayfa numarası 1’den başlar. `grids=True` çizgili tabloları da sayar. Olmayan sayfada `IndexError` yükselir |
+| `doc.pages(first=1, last=None, grids=False, *, table_gaps=False)` | sayfalar, sırayla |
 | `doc.toc()` | yer imleri: `[(düzey, başlık, sayfa)]` |
 | `doc.metadata` | belge bilgileri (`title`, `author`, `producer` …) |
 | `doc.truncated` | son kaydın bitiş işareti (`%%EOF`) eksik mi? Önceki kaydın işareti yeterli sayılmaz |
@@ -50,13 +50,13 @@ with Document("belge.pdf") as doc:
 |---|---|
 | `number`, `width`, `height` | sayfa numarası ve punto cinsinden boyutu |
 | `pieces` | aynı taban çizgisinde kesintisiz duran metin parçaları |
-| `pieces[i]["gaps"]` | Geliştirme sürümünde `page` veya `pages` çağrısında `grids=True, table_gaps=True` ile en az üç yatay çizgili sayfalarda geniş aralık bulunan parçalara eklenir. Her kayıt sıfırdan başlayan biçim parçası (span) indeksini, o parçadaki kesim konumunu ve iki sözcüğün aralığa bakan x koordinatlarını verir. Metni değiştirmez. PyPI 0.4.0 bu seçeneği içermez |
+| `pieces[i]["gaps"]` | 0.5.0 ile eklendi. `grids=True, table_gaps=True` kullanıldığında en az üç yatay çizgisi olan sayfalarda sözcükler arasında geniş boşluk bulunan parçalara eklenir. Her kayıt sıfırdan başlayan biçim parçası (span) indeksini, o parçadaki kesim konumunu ve iki sözcüğün aralığa bakan x koordinatlarını verir. Metni değiştirmez. |
 | `rotated` | yatay olmayan metinler |
 | `images` | `[(görselin sayfada kapladığı oran, kimlik)]`. Kimlik, piksel boyutları ve ham görsel verisinin SHA-256 özetinden oluşur. Veri okunamıyorsa veya 32 MiB'ı aşıyorsa kimlik `None` olur. İki `None` değeri görsellerin aynı olduğunu kanıtlamaz |
 | `hidden` | görünmez basılmış harflerin oranı (taranmış sayfanın OCR katmanı) |
 | `grids` | çizgili tablo adayı sayısı. `grids=True` istenmediyse 0 |
-| `horizontal_rules` | Geliştirme sürümünde `grids=True` ile görünen yatay çizgiler `[(y, x0, x1), ...]`. Tek başına tablo anlamına gelmez. PyPI 0.4.0 bu alanı içermez |
-| `column_barriers` | Geliştirme sürümünde `grids=True` ile sütunlara ayrılırken korunacak alanlar `[(x0, y0, x1, y1), ...]`. Sayfa kenarını aşan görünmez çerçevelerde `grid_bounds` ile farklı olabilir. PyPI 0.4.0 bu alanı içermez |
+| `horizontal_rules` | 0.5.0 ile eklendi. `grids=True` ile görünen, kesintisiz yatay çizgiler `[(y, x0, x1), ...]`. Tek başına tablo anlamına gelmez. |
+| `column_barriers` | 0.5.0 ile eklendi. `grids=True` ile metni sütunlara ayırırken korunacak alanlar `[(x0, y0, x1, y1), ...]`. Sayfa kenarını aşan görünmez çerçevelerde `grid_bounds` ile farklı olabilir. |
 | `grid_bounds` | adayların dış sınırları `[(x0, y0, x1, y1), ...]`. Birleşik hücreli tabloları da kapsayabilir |
 | `grid_boxes` | birleşimsiz tam ızgaralar için `[(xs, ys), ...]`. `xs` sütun sınırlarını, `ys` satır sınırlarını artan sırada verir |
 | `merged_grids` | dikdörtgen birleşimleri olan tablolar için `[(xs, ys, spans), ...]`. `spans` sözlüğü sol üst hücrenin `(satır, sütun)` konumunu kapladığı `(satır sayısı, sütun sayısı)` ile eşler. Konumlar sıfırdan başlar |
@@ -73,6 +73,22 @@ with Document("belge.pdf") as doc:
     for page in doc.pages(grids=True):
         for xs, ys, spans in page.merged_grids:
             print(page.number, len(ys) - 1, len(xs) - 1, spans)
+```
+
+### Yatay çizgiler ve sözcük aralıkları
+
+0.5.0 sürümünde, dikey çizgisi olmayan bir tablonun sütunlarını araştırırken aşağıdaki konumları kullanabilirsiniz. Yatay çizgiler ve geniş aralıklar normal metinlerde de görülebilir.
+
+```python
+from pdfmotor import Document
+
+with Document("belge.pdf") as doc:
+    for page in doc.pages(grids=True, table_gaps=True):
+        for y, x0, x1 in page.horizontal_rules:
+            print(page.number, y, x0, x1)
+        for piece in page.pieces:
+            for span, offset, left, right in piece.get("gaps", []):
+                print(page.number, piece["base"], span, offset, left, right)
 ```
 
 ## Sınırlar
@@ -93,8 +109,9 @@ Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFiu
 
 - `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
-- In the development version, `grids=True, table_gaps=True` records wide gaps within pieces on pages with at least three horizontal rules. Each optional `gaps` entry holds a zero-based span index, a split offset within that span and the two x coordinates around the gap. The original text stays intact.
-- Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. For grids with merged cells, `page.merged_grids` (added in 0.4.0) gives `(xs, ys, spans)` triples. Each entry in `spans` maps a zero-based top-left `(row, column)` to `(rowspan, colspan)`. The development version also exposes horizontal strokes in `page.horizontal_rules` as `(y, x0, x1)` triples. It provides `page.column_barriers` as rectangles to protect when separating text columns. These may differ from `grid_bounds` for invisible frames extending beyond the page. Both fields are absent from PyPI 0.4.0. All lists default to empty. Assign text to the cells separately. A completely missing edge may be indistinguishable from a merge.
+- Since 0.5.0, `grids=True, table_gaps=True` records wide gaps within pieces on pages with at least three horizontal rules. Each optional `gaps` entry holds a zero-based span index, a split offset within that span and the two x coordinates around the gap. The original text stays intact.
+- Pass `grids=True` to count candidate ruled tables in `page.grids` and get their bounding rectangles in `page.grid_bounds`. For complete grids, `page.grid_boxes` gives pairs of ascending column and row boundary lists `(xs, ys)`. For grids with merged cells, `page.merged_grids` (added in 0.4.0) gives `(xs, ys, spans)` triples. Each entry in `spans` maps a zero-based top-left `(row, column)` to `(rowspan, colspan)`. Version 0.5.0 adds visible, solid horizontal strokes in `page.horizontal_rules` as `(y, x0, x1)` triples. It provides `page.column_barriers` as rectangles to protect when separating text columns. These may differ from `grid_bounds` for invisible frames extending beyond the page. All lists default to empty. Assign text to the cells separately. A completely missing edge may be indistinguishable from a merge.
+- Version 0.5.0 joins a separately printed diaeresis (`¨`) or acute accent (`´`) to a vowel in horizontal text when the position, font and size identify a single match. Dotless `ı` retains the accent as a combining character.
 - `page.broken` is true when a page could not be read. Asking for a page that does not exist raises `IndexError`.
 - `doc.truncated` checks for the final record's `%%EOF` marker. `doc.save_visible(path)` raises `ValueError` if the destination points to the source PDF, including through a link.
 - `page.images` contains pairs of page coverage and image identity. The identity uses pixel dimensions and a SHA-256 digest of the raw image data. Treat `None` as unknown when the data is unavailable or exceeds 32 MiB.

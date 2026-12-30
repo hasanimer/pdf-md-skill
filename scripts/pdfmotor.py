@@ -14,7 +14,7 @@ import atexit, bisect, collections, ctypes, functools, hashlib, io, itertools, m
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 __all__ = ["Document", "Page", "PdfError"]
 
 BOLD_NAME = re.compile(r"bold|black|heavy|semibd|demi(?!r)|kal.{0,2}n\b|(?:^|-)medi(?:$|[^u])"
