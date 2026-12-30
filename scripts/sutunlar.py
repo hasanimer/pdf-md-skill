@@ -154,13 +154,21 @@ def _regions(rows, boxes=(), limit=4):
 def _label_rows(upper, lower, boxes):
     """Aynı çizim içinde E E E / 1 2 3 gibi ayrılmış etiketler yan yana mı?"""
     if ("rows" in upper or "rows" in lower or upper.get("twice") or lower.get("twice")
-            or not 0 < lower["base"] - upper["base"] <= 0.65 * upper["size"]
-            or min(len(upper["pieces"]), len(lower["pieces"])) < 2):
+            or not 0 < lower["base"] - upper["base"] <= 0.65 * upper["size"]):
         return None
     pieces = sorted(upper["pieces"] + lower["pieces"], key=lambda p: p["x0"])
     right = max(p["x1"] for p in pieces)
     if not any(x0 - 1 <= pieces[0]["x0"] and right <= x1 + 1
                and y0 <= upper["base"] <= lower["base"] <= y1 for x0, y0, x1, y1 in boxes):
+        return None
+    # Tekrarlanan kısa şekil etiketlerinin arasına basılmış üç nokta.
+    if (len(upper["pieces"]) >= 3 and all(_text(p) in ("...", "…") for p in lower["pieces"])
+            and len({_text(p) for p in upper["pieces"]}) == 1
+            and 1 <= len(_text(pieces[0])) <= 8 and _text(pieces[0]).isalpha()
+            and pieces[-1] in upper["pieces"]
+            and all(b["x0"] > a["x1"] for a, b in zip(pieces, pieces[1:]))):
+        return [{**upper, "pieces": pieces}]
+    if min(len(upper["pieces"]), len(lower["pieces"])) < 2:
         return None
     # İlk sütunda iki satıra yayılmış bir açıklama bulunabilir.
     top = {id(p) for p in upper["pieces"]}
@@ -188,6 +196,174 @@ def _label_rows(upper, lower, boxes):
     if not any(matches[ch] >= 3 for ch in across) or 4 * sum(matches.values()) < len(pieces):
         return None
     return prefix + [{**upper, "pieces": pieces}]
+
+
+def _even(points, size):
+    steps = [b - a for a, b in zip(points, points[1:])]
+    return min(steps) >= 1.5 * size and max(steps) <= 1.12 * min(steps)
+
+
+def _ticks(row):
+    pieces = sorted((p for p in row["pieces"] if _text(p)), key=lambda p: p["x0"])
+    if (4 <= len(pieces) <= 30 and row["size"] > 0 and all(_number(_text(p)) for p in pieces)
+            and _even([(p["x0"] + p["x1"]) / 2 for p in pieces], row["size"])):
+        return pieces
+    return None
+
+
+def _chart(rows, end, boxes):
+    """Numaralı açıklamanın üstünde, eksen yazısı ve iki düzenli sayı dizisi ara."""
+    axis, title = rows[end - 2:end]
+    ticks = _ticks(axis)
+    names = [p for p in title["pieces"] if _text(p)]
+    size = axis["size"]
+    if (not ticks or not names or title.get("column") != axis.get("column")
+            or rows[end].get("column") != axis.get("column")
+            or not 0 < title["base"] - axis["base"] <= 2.5 * size
+            or not any(ch.isalpha() for p in names for ch in _text(p))
+            or min(p["x0"] for p in names) < ticks[0]["x0"]
+            or max(p["x1"] for p in names) > ticks[-1]["x1"] + size):
+        return None
+
+    left, right = ticks[0]["x0"], ticks[-1]["x1"]
+    vertical, labels = [], []
+    start = end - 2
+    while start > max(0, end - 60):
+        row = rows[start - 1]
+        if (row.get("column") != axis.get("column") or row["size"] > 1.2 * size
+                or not 0 < rows[start]["base"] - row["base"] <= 5 * size):
+            break
+        # Üstteki grafiğin x ekseni başlığı, alttakinin seri adı değildir.
+        if len(vertical) >= 3 and start >= 2 and _ticks(rows[start - 2]):
+            break
+        values, rest = [], []
+        for p in row["pieces"]:
+            if _number(_text(p)) and left - 7 * size <= p["x1"] <= left + size:
+                values.append(p)
+            else:
+                rest.append(p)
+        if (len(values) > 1 or any(_text(p) and (p["x0"] < left + size or p["x1"] > right + size)
+                                  for p in rest)):
+            break
+        if rest and not any(ch.isalpha() for p in rest for ch in _text(p)):
+            if not values or any(map(_text, rest)):
+                break
+            values.extend(rest)  # boşluk parçaları da özgün satırda kalır
+            rest = []
+        if values:
+            vertical.append(_subrow(row, values))
+        if rest:
+            labels.append(_subrow(row, rest))
+        start -= 1
+
+    if len(vertical) < 3 or not labels or any(r.get("twice") for r in rows[start:end]):
+        return None
+    edges = [r["pieces"][0]["x1"] for r in vertical]
+    top, bottom = vertical[-1]["base"], vertical[0]["base"]
+    if (max(edges) - min(edges) > 0.4 * size or not _even([-r["base"] for r in vertical], size)
+            or not any(x0 - size <= left and right <= x1 + 2 * size and y0 - size <= top
+                       and bottom <= y1 + size and axis["base"] <= y1 + 2 * size
+                       for x0, y0, x1, y1 in boxes)):
+        return None
+    # Dikey eksen aşağıdan yukarıya, seri adları yukarıdan aşağıya okunur.
+    result = [dict(axis, chart="x"), *(dict(r, chart="y") for r in vertical),
+              dict(title, chart="title"), *(dict(r, chart="label") for r in reversed(labels))]
+    if "column" in axis:
+        for r in result:
+            r["column"] = axis["column"]
+    return start, result
+
+
+def _diagram(rows, end):
+    """Numaralı şeklin içinde, başlıkları ve başlangıç etiketleri hizalı akışları ayır."""
+    caption = rows[end]
+
+    def center(p):
+        return (p["x0"] + p["x1"]) / 2
+
+    start = end
+    while start > max(0, end - 150):
+        row = rows[start - 1]
+        if (row.get("column") != caption.get("column") or row.get("twice")
+                or row["size"] > 0.7 * caption["size"]
+                or not 0 < rows[start]["base"] - row["base"] <= 5 * row["size"]):
+            break
+        start -= 1
+    if start == 0 or end - start < 10 or rows[start]["size"] <= 0:
+        return None
+    header = rows[start - 1]
+    heads = sorted(header["pieces"], key=center)
+    size = rows[start]["size"]
+    if (len(heads) not in (2, 3) or header.get("twice") or header.get("column") != caption.get("column")
+            or header["size"] < 1.25 * size or not 0 < rows[start]["base"] - header["base"] <= 4 * size
+            or len(rows[start]["pieces"]) != len(heads)
+            or len(set(map(_text, rows[start]["pieces"]))) != 1
+            or not _text(rows[start]["pieces"][0]).isalpha()
+            or any(b["x0"] - a["x1"] < 2 * size for a, b in zip(heads, heads[1:]))):
+        return None
+    lanes = [[p] for p in heads]
+    side = []
+    for row in rows[start:end]:
+        for p in row["pieces"]:
+            if not any(ch.isalpha() for ch in _text(p)) or len(_text(p)) > 32:
+                return None
+            if p["x1"] < heads[0]["x0"] - size:
+                side.append(p)
+                continue
+            candidates = [i for i, head in enumerate(heads) if abs(center(head) - center(p)) <= 0.6 * size]
+            if len(candidates) != 1:
+                return None
+            lanes[candidates[0]].append(p)
+    if (any(len(lane) < 9 or _text(lane[1]) != _text(rows[start]["pieces"][0])
+            or max(Counter(map(_text, lane)).values()) < 3 for lane in lanes)
+            or side and max(map(center, side)) - min(map(center, side)) > size):
+        return None
+    result = []
+    for lane in ([side] if side else []) + lanes:
+        lane.sort(key=lambda p: p["base"])
+        if any(b["base"] - a["base"] < 0.5 * size for a, b in zip(lane, lane[1:])):
+            return None
+        for p in lane:
+            part = {k: p[k] for k in ("y0", "y1", "size", "base")}
+            result.append(dict(part, pieces=[p], chart="label", column=caption.get("column")))
+    return start - 1, result
+
+
+def chart_rows(rows, tables, boxes):
+    """Tablolara dokunmadan, üst üste çizilmiş grafikleri de ayrı ayrı işle."""
+    output = []
+
+    def append(section):
+        cursor = 0
+        for i, row in enumerate(section):
+            if not _CAPTION.match(" ".join(map(_text, row["pieces"]))):
+                continue
+            end, charts = i, []
+            while boxes and end >= cursor + 5:
+                if not 0 < section[end]["base"] - section[end - 1]["base"] <= 4 * row["size"]:
+                    break
+                chart = _chart(section, end, boxes)
+                if not chart or chart[0] < cursor:
+                    break
+                end, group = chart
+                charts.append(group)
+            if not charts and (diagram := _diagram(section, i)) and diagram[0] >= cursor:
+                end, group = diagram
+                charts.append(group)
+            output.extend(section[cursor:end])
+            for group in reversed(charts):
+                output.extend(group)
+            cursor = i
+        output.extend(section[cursor:])
+
+    cursor = 0
+    for i, (start, end, *data) in sorted(enumerate(tables), key=lambda pair: pair[1][0]):
+        append(rows[cursor:start])
+        tables[i] = (len(output), len(output) + end - start, *data)
+        output.extend(rows[start:end])
+        cursor = end
+    append(rows[cursor:])
+    return output
 
 
 def order_columns(rows, tables, boxes=()):
@@ -261,9 +437,11 @@ def order_columns(rows, tables, boxes=()):
     return output, count
 
 
-def ordered_words(words, count):
-    """Doğrulama için yalnız Poppler'ın sözcük kutularından bir okuma sırası çıkar."""
-    if not words or len(words) > 20000 or type(count) is not int or not 2 <= count <= 3:
+def ordered_words(words, count, *, chart_boxes=None):
+    """Poppler sözcüklerini sırala. Grafik varsa çizim sınırlarını da PDF’ten al."""
+    if not words or len(words) > 20000 or type(count) is not int or not 1 <= count <= 3:
+        return None
+    if count == 1 and chart_boxes is None:
         return None
     bands = []
     for word, x, y, right, bottom in sorted(words, key=lambda w: (w[2] + w[4], w[1])):
@@ -294,8 +472,12 @@ def ordered_words(words, count):
 
     tables = [(start, end) for start, end, *_ in text_grids(rows)]
     ordered, width = order_columns(rows, tables)
-    if width != count:
+    if (width or 1) != count:
         return None
+    if chart_boxes is not None:
+        ordered = chart_rows(ordered, tables, chart_boxes)
+        if not any("chart" in row for row in ordered):
+            return None
     text = "\n".join(" ".join(_text(p) for p in row["pieces"]) for row in ordered)
     if Counter(text.split()) != Counter(w[0] for w in words):
         return None

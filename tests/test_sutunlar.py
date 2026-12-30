@@ -371,3 +371,181 @@ def test_columns_alone_respects_table(tmp):
     md, info = _convert(pdf, "--columns")
     assert not info["column_order"] and "tables" not in info["counts"]
     assert _markers(md) == [f"K{a}{k}" for k in range(5) for a in "AB"]
+
+
+def _plot_row(y, *items, size=7):
+    return dict(y0=y-size, y1=y+1, base=y, size=size, pieces=[
+        dict(x0=x, x1=x+10, y0=y-size, y1=y+1, base=y, size=size, spans=[{"text": t}]) for x, t in items])
+
+
+def _plot(y=0):
+    return [_plot_row(y+100, (40, "30"), (140, "Kuzey")),
+            _plot_row(y+120, (40, "20"), (140, "Güney")),
+            _plot_row(y+140, (40, "10")),
+            _plot_row(y+155, (60, "00"), (100, "01"), (140, "02"), (180, "03")),
+            _plot_row(y+166, (110, "Saat"))]
+
+
+def test_chart_stacked_labels(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import chart_rows, _text
+    rows = _plot() + _plot(80) + [_plot_row(266, (40, "Grafik 1. Satışlar"), size=10)]
+    for row in rows:
+        row["column"] = 3
+    out = chart_rows(rows, [], [(56, 90, 190, 240)])
+    lines = [" ".join(_text(p) for p in r["pieces"]) for r in out]
+    assert lines == ["00 01 02 03", "10", "20", "30", "Saat", "Kuzey", "Güney"] * 2 + ["Grafik 1. Satışlar"]
+    assert all(r["column"] == 3 for r in out)
+    assert sorted(id(p) for r in rows for p in r["pieces"]) == sorted(id(p) for r in out for p in r["pieces"])
+
+
+def test_chart_mixed_table_order(tmp):
+    """Okuma sırası değişince tablo listesi sayfadaki sıradan farklı olabilir."""
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import chart_rows
+    rows = _plot() + [_plot_row(182, (40, "Şekil 1. Süre"))] + _plot()
+    tables = [(8, 11, "sağ"), (6, 8, "sol")]
+    out = chart_rows(rows, tables, [(55, 90, 189, 150)])
+    assert tables == [(10, 13, "sağ"), (8, 10, "sol")]
+    assert len(out) == 13 and out[8:] == rows[6:]
+
+
+def test_chart_uncertain_layout(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import chart_rows
+    for case in ("box", "gap", "title", "caption", "duplicate", "column", "table", "missing"):
+        rows = _plot() + [_plot_row(180, (40, "Figure 1. Example"))]
+        boxes, tables = [(55, 90, 190, 150)], []
+        if case == "box":
+            boxes = []
+        elif case == "gap":
+            rows[3]["pieces"][1]["x0"] += 15
+        elif case == "title":
+            rows[4] = _plot_row(166, (110, "123"))
+        elif case == "caption":
+            rows[-1] = _plot_row(180, (40, "Tablo 1. Örnek"))
+        elif case == "duplicate":
+            rows[0]["twice"] = ["30"]
+        elif case == "column":
+            rows[0]["column"] = 7
+        elif case == "table":
+            tables = [(0, 5)]
+        else:
+            rows.pop(2)
+        assert chart_rows(rows, tables, boxes) == rows, case
+
+
+def test_chart_pdf(tmp):
+    pdf = Path(tmp) / "ornek.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for x in (80, 120, 160, 200):
+            page.draw_line((x, 90), (x, 160))
+        for y in (90, 110, 130, 150, 160):
+            page.draw_line((80, y), (200, y))
+        for i in range(4):
+            page.insert_text((76 + 40*i, 170), str(10+i), fontsize=7)
+        for i in range(3):
+            page.insert_text((68, 150 - 20*i), str(20+i), fontsize=7)
+        page.insert_text((140, 110), "Kuzey", fontsize=7)
+        page.insert_text((140, 130), "Guney", fontsize=7)
+        page.insert_text((125, 182), "Saat", fontsize=7)
+        page.insert_text((60, 204), "Grafik 1. Deneme")
+        doc.save(pdf)
+    old, _ = _convert(pdf)
+    md, info = _convert(pdf, "--columns")
+    assert info["chart_pages"] == [1]
+    assert old != md and "10 11 12 13\n\n20 21 22\n\nSaat\n\nKuzey\n\nGuney\n\nGrafik 1." in md.replace("# ", ""), md
+
+
+def test_diagram_parallel_lanes(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import chart_rows, _text
+    rows = [_plot_row(70, (55, "Sol"), (110, "Sağ"), size=10),
+            _plot_row(85, (55, "Başla"), (110, "Başla"))]
+    rows += [_plot_row(100+12*i, (55, "Oku"), (110, "Yaz")) for i in range(9)]
+    rows += [_plot_row(215, (20, "Şekil 1. İki süreç"), size=11)]
+    out = chart_rows(rows, [], [])
+    assert [_text(r["pieces"][0]) for r in out] == [
+        "Sol", "Başla", *(["Oku"] * 9), "Sağ", "Başla", *(["Yaz"] * 9), "Şekil 1. İki süreç"]
+    rows[4]["pieces"][0]["x0"] += 10
+    assert chart_rows(rows, [], []) == rows
+
+
+def test_diagram_dots(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from sutunlar import order_columns, _text
+    rows = [_plot_row(50, (30, "Tek"), (50, "Tek"), (110, "Tek")), _plot_row(53, (80, "..."))]
+    out, _ = order_columns(rows, [], [(20, 40, 130, 60)])
+    assert len(out) == 1 and [_text(p) for p in out[0]["pieces"]] == ["Tek", "Tek", "...", "Tek"]
+    rows[1] = _plot_row(53, (130, "..."))
+    assert order_columns(rows, [], [(20, 40, 150, 60)])[0] == rows
+
+
+def test_figure_prefix_requires_identical_tokens(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from pdf2md import figure_prefix
+    words = "A1 A2 A3 A4 B1 B2 B3 B4 C1 C2 C3 C4".split()
+    caption = "\nŞekil 3. Bağımsız sıralama denemesi\n"
+    raw = " ".join(words) + caption + "Gövde"
+    layout = " ".join(reversed(words)) + caption
+    assert figure_prefix(raw, layout + "Başka") == layout + "Gövde"
+    for bad in (layout.replace("A1", "A2"), layout.replace("A1", ""), layout.replace("A1", "1A"),
+                layout.replace("Şekil 3", "Şekil 4"), layout.replace("C3", "C3 C3")):
+        assert figure_prefix(raw, bad) is None
+
+
+def test_figure_layout_rejects_losses(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from pdf2md import clean, compare, exact_layout_pages
+    words = [f"Kutu{i:02d}" for i in range(15)]
+    raw = " ".join(words) + "\nFigure 2. Examples\nBody text remains unchanged"
+    layout = " ".join(reversed(words)) + raw[raw.index("\n"):]
+    orders = [[(1, raw)]]
+    for edit in (layout, layout.replace("Kutu07", ""), layout.replace("Kutu07", "Kutu08"),
+                 layout.replace("unchanged", ""), layout.replace("Kutu02 Kutu01", "Kutu01 Kutu02")):
+        b = clean(edit)
+        previous = compare(orders, {}, b)
+        matched = exact_layout_pages({1: layout}, orders, {}, b, "", False, previous)
+        assert bool(matched) == (edit == layout), edit
+
+
+def test_chart_report_range(tmp):
+    sys.path.insert(0, str(_SCRIPTS))
+    from pdf2md import valid_page_options
+
+    def valid(pages):
+        return valid_page_options({"chart_pages": pages}, lambda n: type(n) is int and 1 <= n <= 4)
+
+    assert valid([1, 3]) and valid([])
+    for pages in ([2, 2], [2, 1], [1, True], [5], ["1"], None, 1):
+        assert not valid(pages)
+
+
+def test_chart_verify_numbers(tmp):
+    if not shutil.which("pdftotext"):
+        return
+    pdf = Path(tmp) / "ornek.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for i in range(5):
+            x, y = 85 + 65*i, 100 + 30*i
+            page.draw_line((x, 88), (x, 233))
+            page.draw_line((78, y), (360, y))
+            page.insert_text((x-5, 247), str(10+i), fontsize=9)
+            page.insert_text((57, y+3), str(60-10*i), fontsize=9)
+        page.insert_text((240, 185), "Kuzey", fontsize=9)
+        page.insert_text((240, 210), "Guney", fontsize=9)
+        page.insert_text((182, 264), "Saat", fontsize=10)
+        page.insert_text((45, 288), "Grafik 1. Saatlik veriler")
+        doc.save(pdf)
+    md, info = _convert(pdf, "--advanced")
+    assert info["chart_pages"] == [1] and "20 30 40 50 60" in md
+    path = pdf.parent / "md" / "ornek.md"
+    for text in (md, md.replace("30 40", "30 49"), md.replace("Kuzey", ""), md.replace("11 12", "12 11")):
+        path.write_text(text, encoding="utf-8")
+        result = subprocess.run([sys.executable, _SCRIPTS / "pdf2md.py", "verify", path, pdf],
+                                capture_output=True, encoding="utf-8")
+        assert ("TAM EŞLEŞME" in result.stdout) == (text == md), result.stdout + result.stderr
+        if text != md:
+            assert "-bbox (grafik" not in result.stdout and "karakter" in result.stdout

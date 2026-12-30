@@ -212,6 +212,8 @@ def build_line(row, pageno, page_h, cell=False):
             "spans": spans, "text": text.strip(), "soft": soft, "twice": row.get("twice", ()),
             "ends_space": text.endswith((" ", " ")) and not soft,
             "rel_y": ((row["y0"] + row["y1"]) / 2) / page_h if page_h else 0.5}
+    if "chart" in row:
+        line.update(chart=row["chart"], in_grid=True)
     if visible:
         sizes = collections.Counter()
         for s in visible:
@@ -361,9 +363,11 @@ def read_pages(path, first, last, tables=False, join_tables=False, *, borderless
                     info["grids"] = len(found)
             if columns and rows and not page.broken:
                 # Tamamlanamayan bir çizim veya kenardaki dikey yazı sütunların ayrılmasını engellemez.
-                from sutunlar import order_columns
+                from sutunlar import chart_rows, order_columns
                 barriers = page.column_barriers + [box for box, *_ in horizontal]
                 rows, count = order_columns(rows, info.setdefault("tables", []), barriers)
+                rows = chart_rows(rows, info["tables"], barriers)
+                info["chart"] = any("chart" in row for row in rows)
                 if count:
                     info["columns"] = count
             lines = [build_line(r, page.number, page.height) for r in rows]
@@ -1464,6 +1468,8 @@ def build_blocks(lines, hmap, body, geo, mode, opts):
             # Bilerek kırılmış satır: ardışık iki ayrı başlık. Yoksa tek başlık satır sonunda sarılmıştır.
             new = not prev["soft"] and not (prev["ends_space"] and geo["short_space"] < 0.5) \
                 and prev["x1"] - prev["x0"] < 0.6 * width and fits(prev, ln)
+        if prev and ("chart" in ln or "chart" in prev):
+            new = not (ln.get("chart") == prev.get("chart") == "y" and ln["page"] == prev["page"])
         if new:
             flush()
             cur = {"level": level, "li": ln["bullet"] and not level, "spans": [], "page": ln["page"], "last": ln["page"],
@@ -1743,6 +1749,9 @@ def valid_table_parts(report, excluded, ocr_count, groups):
 
 def valid_page_options(report, in_range):
     """Her sayfa tek bir sütun düzenine ve en fazla bir tarama işlemine sahip olabilir."""
+    charts = report.get("chart_pages", [])
+    if not isinstance(charts, list) or not all(map(in_range, charts)) or charts != sorted(set(charts)):
+        return False
     for key in ("column_order", "scan_enhancements"):
         records = report.get(key, [])
         if not isinstance(records, list):
@@ -2214,6 +2223,7 @@ def prepare(args, doc):
         scanned, kept = add_ocr(args, pages, info, scanned, kept, keep_rx, drop_rx, fallback)
     return {"npages": npages, "first": first, "last": last, "lines": kept, "dropped": dropped,
             "doubled": doubled(pages), "table_fallback": sorted(set(fallback)),
+            "charts": [p["no"] for p in info if p.get("chart")],
             "columns": [{"page": p["no"], "columns": p["columns"]} for p in info if p.get("columns")],
             "enhancements": [{"page": p["no"], **p["enhancement"]} for p in info if "enhancement" in p],
             "suspects": suspects, "multicol": [page["no"] for page in info if page["multicol"]], "imageonly": scanned,
@@ -2462,6 +2472,8 @@ def cmd_convert(args):
               "dropped": drops, "doubled": st["doubled"]}
     if args.columns:
         report["column_order"] = st["columns"]
+        if st["charts"]:
+            report["chart_pages"] = st["charts"]
     if args.enhance_scans:
         report["scan_enhancements"] = st["enhancements"]
     if args.borderless_tables:
@@ -2704,7 +2716,7 @@ def beside_table_text(pdf, page, original, count):
     return "\n".join([*lines, " ".join(gaps[-1])])
 
 
-def column_order_match(pdf, raw, by_page, b, ignore, previous, columns, dehyphenate):
+def column_order_match(pdf, raw, by_page, b, ignore, previous, columns, dehyphenate, charts=()):
     """Yeni sırayı yalnız kaynak sözcüklerin tümüyle ve değiştirilmemiş çıktıyla doğrula."""
     from sutunlar import ordered_words
 
@@ -2714,16 +2726,54 @@ def column_order_match(pdf, raw, by_page, b, ignore, previous, columns, dehyphen
         source = visible if doc.save_visible(visible) else pdf
         for page, original in raw:
             text = original
-            if page in columns:
+            if page in columns or page in charts:
                 words = word_boxes(source, page, original.split())
-                text = ordered_words(words, columns[page])
+                boxes = doc.page(page, grids=True).column_barriers if page in charts else None
+                text = ordered_words(words, columns.get(page, 1), chart_boxes=boxes)
                 if text is None or collections.Counter(text.split()) != collections.Counter(original.split()):
                     return None
             layout.append((page, text))
     result = compare([layout], by_page, b, ignore, dehyphenate)
     if (not result["diffs"] and not result["moved"] and not result["unfound"]
             and result["a"] == previous["a"] and result["removed"] == previous["removed"]):
-        return result, "pdftotext -raw -bbox (sütun sırası)"
+        mode = "grafik ve okuma sırası" if charts else "sütun sırası"
+        return result, f"pdftotext -raw -bbox ({mode})"
+    return None
+
+
+_FIGURE_LINE = re.compile(r"(?im)^[ \t]*(?:figure|fig\.?|şekil|grafik|chart) +\d+[.:] +[^\n]+")
+
+
+def figure_prefix(raw, layout):
+    """Sayfa başındaki şeklin etiketleri, numaralı açıklamaya kadar aynı sözcükler mi?"""
+    a, b = _FIGURE_LINE.search(raw), _FIGURE_LINE.search(layout)
+    if not a or not b or a[0].split() != b[0].split():
+        return None
+    before, after = raw[:a.start()].split(), layout[:b.start()].split()
+    if (not 12 <= len(before) <= 500 or max(map(len, before)) > 20 or before == after
+            or collections.Counter(before) != collections.Counter(after)):
+        return None
+    return layout[:b.start()] + raw[a.start():]
+
+
+def figure_order_match(pdf, orders, by_page, b, ignore, dehyph, previous, columns):
+    """Yalnızca değişmemiş çıktıda, sayfanın tamamı bağımsız sırayla birebir eşleşirse kullan."""
+    if ignore:
+        return None
+    wanted = {d["page"] for d in previous["diffs"] if not by_page.get(d["page"])} & columns.keys()
+    wanted &= {p for p, text in orders[0] if _FIGURE_LINE.search(text)}
+    if not wanted:
+        return None
+    first, last = min(wanted), max(wanted)
+    with tempfile.TemporaryDirectory() as tmp, open_pdf(pdf) as doc:
+        visible = os.path.join(tmp, "gorunen.pdf")
+        texts, skipped = pdftotext(visible if doc.save_visible(visible) else pdf, first, last, ["-layout"])
+    if skipped or len(texts) != last - first + 1:
+        return None
+    layout = {p: new for p, text in orders[0] if p in wanted and (new := figure_prefix(text, texts[p - first]))}
+    match = exact_layout_pages(layout, orders, by_page, b, ignore, dehyph, previous)
+    if match and not match[0]["unfound"] and match[0]["removed"] == previous["removed"]:
+        return match
     return None
 
 
@@ -2812,6 +2862,11 @@ def number_table_match(pdf, orders, by_page, b, ignore, dehyph, previous):
         return collections.Counter(clean(one)) == collections.Counter(clean(two)) or content(page, one) == content(page, two)
     layout = {page: text for page, text in zip(range(first, last + 1), texts) if page in wanted
               and same(page, raw[page], text) and number_table(raw[page], text)}
+    return exact_layout_pages(layout, orders, by_page, b, ignore, dehyph, previous)
+
+
+def exact_layout_pages(layout, orders, by_page, b, ignore, dehyph, previous):
+    """Yalnız tamamı eşleşen sayfaları tut. Diğer sayfalar önceki sırayla yeniden sınanır."""
     while layout:
         changed = [[(page, layout.get(page, text)) for page, text in pages] for pages in orders]
         result = compare(changed, by_page, b, ignore, dehyph)
@@ -3080,7 +3135,8 @@ def cmd_verify(args):
         by_page[d["p"]].append(d)
     recognized = report.get("ocr_blocks", [])
     columns = {item["page"]: item["columns"] for item in report.get("column_order", [])}
-    original = (columns or report.get("tables")) and report.get("md_sha256") == output_sha256(md)
+    charts = set(report.get("chart_pages", []))
+    original = (columns or charts or report.get("tables")) and report.get("md_sha256") == output_sha256(md)
     md = without_ocr(md, recognized, report.get("page_markers", False), report.get("ocr_tables", ()))
     tables = report.get("tables", [])
     md, table_changed = flatten_tables(md, tables, report.get("page_markers", False))
@@ -3088,10 +3144,15 @@ def cmd_verify(args):
     b = clean(plain, ignore)
     orders, engine = reference_pages(args.pdf, first, last)
     r = compare(orders, by_page, b, ignore, report.get("dehyphenate", False), foreign)
-    if engine and original and columns and not table_changed and (r["diffs"] or r["moved"]):
-        layout = column_order_match(args.pdf, orders[0], by_page, b, ignore, r, columns, report["dehyphenate"])
+    if engine and original and (columns or charts) and not table_changed and (r["diffs"] or r["moved"]):
+        layout = column_order_match(args.pdf, orders[0], by_page, b, ignore, r, columns, report["dehyphenate"], charts)
         if layout is not None:
             r, engine = layout
+    figures = []
+    if engine and original and columns and not table_changed and r["diffs"]:
+        better = figure_order_match(args.pdf, orders, by_page, b, ignore, report["dehyphenate"], r, columns)
+        if better:
+            r, orders, figures = better
     confirmed = []
     if engine and not foreign and not table_changed and r["diffs"] \
             and (better := number_table_match(args.pdf, orders, by_page, b, ignore, report.get("dehyphenate", False), r)):
@@ -3165,6 +3226,8 @@ def cmd_verify(args):
     warns = []
     if table_changed:
         warns.append("tablo içeriği veya hücre düzeni dönüştürmeden sonra değişmiş, PDF'ten denetle")
+    if figures:
+        warns.append(f"s. {page_list(figures)} şekil etiketlerinin sırası pdftotext -layout ile doğrulandı")
     if confirmed:
         warns.append(f"s. {page_list(confirmed)} sayı tablosunu pdftotext sütun sütun okuyor; satır sırası pdftotext -layout ile "
                      "doğrulandı")
@@ -3217,6 +3280,8 @@ def cmd_verify(args):
           "boşlukları ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez.")
     if report.get("tables"):
         print("Not: tablodaki değerlerin doğru hücrelere yerleştiğini PDF görüntüsünden denetle.")
+    if charts:
+        print(f"Not: s. {page_list(sorted(charts))} grafik ve şekil etiketlerini görüntüden denetle.")
     if columns:
         print(f"Not: s. {page_list(sorted(columns))} sütun geçişlerini ve dipnotların sırasını görüntüden denetle.")
     sys.exit(0 if verdict.startswith(("TAM", "KABUL")) else 1)

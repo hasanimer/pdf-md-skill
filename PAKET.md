@@ -24,6 +24,7 @@ with Document("belge.pdf") as doc:
 ## Neyi farklı yapar
 
 - Gömülü olmayan yazı tiplerinde kaybolan `İ`, `ş`, `ğ` harflerini geri getirir.
+- Depodaki geliştirme sürümü, yatay metinde sesli harfin ortasına ayrı bir nesne olarak basılmış iki nokta (`¨`) ve akut aksanı (`´`) aynı yazı tipi ve puntoda tek bir eşleşme varsa birleştirir. Noktasız `ı` için işareti birleşen Unicode karakteriyle taşır. Bu özellik PyPI 0.4.0 sürümünde yoktur.
 - Satır sonu tiresini yumuşak tireden (`\xad`) ayırır, satır sonu boşluğunu korur.
 - Doldurulmuş form alanlarını ve sayfaya yazılmış notları sayfanın metni olarak okur.
 - Görünmez OCR katmanını, döndürülmüş metni, görselleri ve çizgili tabloları bildirir.

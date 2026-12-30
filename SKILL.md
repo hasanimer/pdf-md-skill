@@ -61,7 +61,7 @@ Klasöre `<ad>.md`, `<ad>.rapor.json` ve `--split-level` verildiyse `00-icindeki
 | `--ocr-fix-numbers` | Adet sütununda 7 rakamı eğik çizgi gibi okunuyorsa (`13/2` → `1372`). `--ocr`, `--tables` ve `--ocr-check-numbers` kendiliğinden açılır. Tutar, tarih ve kodları düzeltmez |
 | `--borderless-tables` | Başlığı, en az iki veri satırı ve bir sayı sütunu olan çizgisiz tablolar için. Metin katmanında üst, başlık altı ve alt çizgileri hizalı tabloları da bulur. `--tables` kendiliğinden açılır |
 | `--enhance-scans` | Tarama en fazla 5 derece eğik veya soluksa. `--ocr` kendiliğinden açılır |
-| `--columns` | İki veya üç metin sütunu soldan sağa okunacaksa |
+| `--columns` | İki veya üç metin sütunu, numaralı grafik ya da yan yana akış şemaları varsa |
 | `--export-tables csv\|xlsx\|both` | Kullanıcı tabloları CSV veya Excel olarak istiyorsa. `--tables` kendiliğinden açılır |
 | `--split-level N` | Tek dosya 2 MB'ı aşıyorsa ya da kullanıcı bölüm bölüm çalışacaksa. N, dosya sayısını onlarla sınırlı tutan en derin düzeydir |
 | `--strip-colon` | Başlıklar `:` ile bitiyorsa (karar künyeleri) |
@@ -89,6 +89,7 @@ Ana `<ad>.md` dosyasını `pdftotext` ile çıkarılmış metinle, boşluklar at
 - Önce `ocr_low_confidence_cells` içindeki hücreleri denetle. Birden fazla tablo aktarılmışsa `table` aynı sayfada çıktıdaki sırayı gösterir. Tablo, satır ve sütun 1'den başlar, başlık ilk satırdır. Liste boş olsa da tutarları ve boş hücrelerin yerini denetle.
 - `ocr_number_checks` varsa `different` kayıtlarındaki iki okumayı (`first`, `second`) görüntüyle karşılaştır. `corrected` yoksa Markdown ilk okumayı korur. Varsa düzeltilen sayıyı ve iki özgün okumayı görüntüyle karşılaştır. İkinci okumayı otomatik olarak doğru sayma. `unreadable` ve `skipped` hücrelerini elle denetle. `match` iki okumanın aynı olduğunu gösterir, ikisi de yanılabilir.
 - Ortak başlıkları ve grup satırlarını PDF görüntüsüyle karşılaştır. `tables[].merged_cells` alanındaki sütun aralıklarını HTML ve Excel ile denetle. CSV ilk hücrede başlığı taşır, kapsanan diğer hücreler boş kalır. Grup satırlarını toplamlara katma.
+- `chart_pages` içindeki sayfalarda yatay ekseni soldan sağa, dikey ekseni aşağıdan yukarıya kontrol et. Seri adlarını ve her şemanın adımlarını ayrı ayrı karşılaştır. Eksen etiketlerini ölçülmüş veri noktaları olarak sunma. Döndürülmüş eksen başlıklarının atlanıp atlanmadığına bak.
 - `column_order` sayfalarında sütun geçişlerini, dipnotları ve şekil yazılarını, `borderless_table_pages` sayfalarında sütun sınırlarını, `horizontal_table_pages` sayfalarında yan metni, ölçüm sütunlarını ve varsa çok satırlı başlıkları, `scan_enhancements` sayfalarında kenarların kesilmediğini denetle.
 - `table_exports` içindeki tablo sayısını, kaynak sayfaları ve boyutları kontrol et. CSV veya Excel dosyası sonradan değişirse `verify` bunu bildirir. Kullanıcıya düzenleme için kopya kullanmasını söyle.
 - Tablo sonradan değiştiyse fark oranı sıfır olsa bile hücreleri PDF'ten kontrol et. `TAM EŞLEŞME` de ilk dönüşümde hücrelerin doğru yerleştiğini kanıtlamaz. Düz metne dönen tablo adaylarını `table_fallback_pages` alanında bulabilirsin.

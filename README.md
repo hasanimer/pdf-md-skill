@@ -224,11 +224,16 @@ En az iki veri satırı ve en az bir sayısal sütun gerekir. Boş hücreler ve 
 
 Çizim alanında aynı harfe bitişik en az üç alt indis varsa araç bunları harfleriyle birlikte yazabilir. Örneğin iki ayrı satıra dağılmış etiketler `E0 E1 E2` olarak okunabilir. Bu işlem şeklin anlamını veya formülün yapısını çözmez. Şekil açıklamalarını, alt indisleri ve dipnotları PDF ile karşılaştırın. `--columns` tek başına çizgili bir tablonun sınırlarını gözetir. Hücreleri çıkarmak için `--tables` seçeneğini de kullanın veya `--advanced` seçin.
 
+**Grafik etiketleri.** `--columns` ve `--advanced`, numaralı açıklamanın üstünde çizim sınırları ve düzenli aralıklarla dizilmiş sayılar arar. Yatay eksende en az dört, dikey eksende en az üç değer, ayrıca yatay eksen başlığı ve seri yazısı gerekir. Önce yatay eksen soldan sağa, sonra dikey eksen aşağıdan yukarıya okunur. Eksen başlığı ve seri adları ayrı paragraflarda kalır. Üst üste grafikler ayrı işlenebilir. Yan yana iki veya üç akış şemasında başlıklar ortalanmışsa, başlangıç etiketi aynıysa ve kısa adımlar tekrarlanıyorsa her akış yukarıdan aşağıya okunur. Araç eğrilerden veri noktası hesaplamaz. Döndürülmüş eksen adları atlanabilir.
+
+**Ayrı aksanlar.** Bu depodaki motor, yatay metinde aynı yazı tipi ve boyutuyla tek bir sesli harfin ortasına ayrıca basılan `¨` veya `´` işaretini harfle birleştirebilir. Örneğin `Muller` ve ayrı basılan iki nokta `Müller` olur. Bu işlem sözcük tahmini yapmaz. Birden fazla aday varsa işaret ayrı kalır. Noktasız `ı` korunur.
+
 **Excel ve CSV.** Her tablo `belge-tablo-001.csv` gibi ayrı bir dosyaya, Excel'de `belge.xlsx` içinde ayrı bir sayfaya yazılır. Hücreler metin biçimindedir. Böylece `0012` veya `1.250,00` gibi değerler değişmez, ancak Excel'de toplama yapmak için sayıya çevirmeniz gerekir. Birleşik hücreler Excel'de korunur, CSV'de değer sol üst hücrededir. `--ocr-check-numbers` veya `--ocr-fix-numbers` açıksa iki okuması farklı olan, okunamayan veya atlanan sayı hücreleri Excel'de sarı görünür ve not içerir. CSV'de formül gibi başlayan metnin önüne `'` konur. `-125` gibi sayılara dokunulmaz.
 
 | Rapordaki alan | Anlamı |
 |---|---|
 | `column_order` | Sütun sırası değişen sayfalar ve sütun sayıları |
+| `chart_pages` | Eksenleri veya yan yana akışları ayrılan sayfalar. Değerleri, seri adlarını ve akış sırasını PDF ile karşılaştırın |
 | `scan_enhancements` | OCR ile okunan sayfalara uygulanan dönüş açısı ve kontrast işlemi |
 | `borderless_table_pages` | Çizgisiz tablo bulunan sayfalar |
 | `horizontal_table_pages` | Yatay çizgilerden tablo çıkarılan sayfalar. Tablo bulunmadığında bu alan yazılmaz |
@@ -371,6 +376,7 @@ flowchart TD
 
 **Doğrulamada**
 
+- Düzenlenmemiş çıktıda grafiklerin sırası farklıysa `verify` Poppler sözcük kutularıyla tekrar dener. Bu denemede tüm belge eksiksiz eşleşmelidir. Çok sütunlu sayfanın başındaki şekil için ayrıca `pdftotext -layout` sırasını sınayabilir. Numaralı açıklamaya kadar iki okumanın sözcükleri ve tekrar sayıları aynı olmalı, sayfanın tamamı yeni sırayla eşleşmelidir. Kullanılan şekil sırası uyarıda belirtilir. Bu kontroller grafiklerin anlamını doğrulamaz.
 - Özgün Markdown dosyasında yalnız tablo sayfalarının okuma sırası farklıysa ve sayılar uyuşuyorsa `verify` sayfa düzenini de `pdftotext -layout` ile denetler. Bu yöntem yan yana tabloları tek satır gibi okuyabilir. O durumda `verify`, Poppler'ın verdiği sözcük konumlarını (`-raw -bbox`) PDF'ten yeniden çıkardığı tablo sınırlarıyla karşılaştırır. Ek kontrol için sözcükler ham okumayla aynı olmalı, her sayfanın karakterleri korunmalı ve son metin Markdown ile aynı sırada eksiksiz eşleşmelidir. Markdown değiştiyse ek kontrol yapılmaz.
 - Başlıkların, paragrafların ve bilerek atılan satırların doğru seçilip seçilmediğini ölçmez; görsellerin içindeki yazıyı görmez.
 - OCR katmanlı taramalarda OCR hatasını göremez.
@@ -498,10 +504,10 @@ uv run scripts/pdf2md.py convert document.pdf output --advanced
 - `--ocr-fix-numbers` corrects a 7 misread as a slash in quantity columns, such as `13/2` to `1372`. Extra readings must agree, the number must have 4 to 12 digits, and the column needs at least three reliable numbers of the same length. Dates, amounts and codes are left alone. The report keeps the original readings.
 - `--borderless-tables` finds aligned tables with a header, at least two data rows and a numeric column. For selectable text, it also checks tables with matching top, header and bottom rules, even inside one text column. A second aligned header line stays in its own row. For compact measurements and grouped headings, the converter needs two complete rows and at least two aligned numeric columns with two numbers each. It supports up to three heading rows. Check merged headings in HTML and Excel. CSV stores each merged label in its first cell. Exclude heading and group rows from calculations. This method skips rotated text pages and ambiguous boundaries, and keeps tables on different pages separate. Fully borderless tables still need a single header row and a clear page layout.
 - `--enhance-scans` corrects skew up to 5 degrees and faint contrast in memory. It does not fix blur, curved pages or sideways scans.
-- `--columns` reads two or three text columns from left to right. Numbered English or Turkish figure captions can keep small labels together beside a paragraph. Repeated subscripts inside a drawing may appear next to their letters, as in `E0 E1 E2`. Check labels, formulas and footnotes against the PDF. Use `--tables` with `--columns` or select `--advanced` to extract table cells.
+- `--columns` reads two or three text columns from left to right. Numbered English or Turkish figure captions can keep small labels together beside a paragraph. Repeated subscripts inside a drawing may appear next to their letters, as in `E0 E1 E2`. For a numbered plot with regular ticks, the converter groups x-axis values from left to right and y-axis values from bottom to top. It separates series names and may read aligned flow diagrams one at a time. It does not infer values from plotted curves. Check labels, formulas and footnotes against the PDF. Use `--tables` with `--columns` or select `--advanced` to extract table cells.
 - `--export-tables csv|xlsx|both` writes one CSV per table or one Excel workbook with a sheet per table. Cells are stored as text, so convert them to numbers before calculating in Excel.
 
-`verify` also detects changes to the exported files. Edit copies in another folder. See the report fields `column_order`, `scan_enhancements`, `borderless_table_pages`, `horizontal_table_pages`, `ocr_number_checks` and `table_exports`.
+`verify` also detects changes to the exported files. Edit copies in another folder. See the report fields `column_order`, `chart_pages`, `scan_enhancements`, `borderless_table_pages`, `horizontal_table_pages`, `ocr_number_checks` and `table_exports`.
 
 ### Engine only: `pdfmotor`
 

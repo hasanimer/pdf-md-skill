@@ -9,7 +9,7 @@ PDFium'un atladığı ya da değiştirdiği harfleri geri getirmek bu modülün 
 
 Koordinatlar punto cinsindendir; başlangıç noktası, sayfanın göründüğü yöndeki sol üst köşesidir.
 """
-import atexit, bisect, collections, ctypes, functools, hashlib, io, itertools, math, operator, os, re, struct, threading
+import atexit, bisect, collections, ctypes, functools, hashlib, io, itertools, math, operator, os, re, struct, threading, unicodedata
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
@@ -225,6 +225,8 @@ class Document:
             for column, extra in zip(chars, zip(*self._values[number])):
                 column += extra
             out.hidden = sum(ptr in unseen for ptr in chars[3]) / max(1, len(chars[3])) if unseen else 0.0
+            if not view.turn:
+                chars = _attach_accents(chars, unseen, view)
             gaps = table_gaps and len(out.horizontal_rules) >= 3
             out.pieces, out.rotated = _assemble(chars, view, gaps=gaps)
             cuts = _cuts(out.pieces)
@@ -708,6 +710,64 @@ def _cuts(pieces):
         rows[int(p["base"] // 8)].append(p)
     return [(p["base"], p["x0"]) for p in pieces for k in (-1, 0, 1) for q in rows.get(int(p["base"] // 8) + k, ())
             if q["x0"] + 1 < p["x0"] < q["x1"] - 1 and abs(p["base"] - q["base"]) < 0.6 * q["size"]]
+
+
+_ACCENTS = {0xA8: "\u0308", 0xB4: "\u0301"}   # ayrı basılmış iki nokta ve akut aksan
+
+
+def _attach_accents(chars, unseen, view):
+    """Ayrı bir nesne olarak harfin tam ortasına basılan aksanı harfle birlikte oku."""
+    codes, places, styles, owners = chars
+    if not any(mark in codes for mark in _ACCENTS):
+        return chars
+    matches = collections.defaultdict(list)
+    for i, code in enumerate(codes):
+        if code not in _ACCENTS or not owners[i] or owners[i] in unseen:
+            continue
+        if (i and owners[i - 1] == owners[i]) or (i + 1 < len(codes) and owners[i + 1] == owners[i]):
+            continue
+        size, _, direction = styles[i]
+        _, y, left, _, right, _ = places[i]
+        if not (view.left <= left < right <= view.left + view.w and view.bottom <= y <= view.bottom + view.h):
+            continue
+        if direction != (1.0, 0.0) or not 0 < right - left < 0.65 * size:
+            continue
+        # PDFium aksanı sözcüğün başına, hatta satır sonuna koyabilir.
+        candidates = []
+        for j in range(max(0, i - 96), min(len(codes), i + 97)):
+            if j == i or styles[j] != styles[i] or not owners[j] or owners[j] in unseen:
+                continue
+            _, base, a, _, b, _ = places[j]
+            if (view.left <= a < b <= view.left + view.w and view.bottom <= base <= view.bottom + view.h
+                    and abs(y - base) <= 0.03 * size and b - a < size
+                    and abs((left + right) - (a + b)) <= 0.08 * size):
+                candidates.append(j)
+        if len(candidates) == 1:
+            matches[candidates[0]].append(i)
+
+    skip, replacements = set(), {}
+    for j, marks in matches.items():
+        if len(marks) != 1 or chr(codes[j]) not in "aeiouyAEIOUYı":
+            continue
+        i = marks[0]
+        # Noktasız ı kendi kodunu korur. Birleşik biçimi yoksa işaret aynı konuma eklenir.
+        replacements[j] = unicodedata.normalize("NFC", chr(codes[j]) + _ACCENTS[codes[i]])
+        skip.add(i)
+    if not skip:
+        return chars
+    result = ([], [], [], [])
+    start = 0
+    for j in sorted(skip | replacements.keys()):
+        for column, source in zip(result, chars):
+            column.extend(source[start:j])
+        if j in replacements:
+            result[0].extend(map(ord, replacements[j]))
+            for column, source in zip(result[1:], chars[1:]):
+                column.extend([source[j]] * len(replacements[j]))
+        start = j + 1
+    for column, source in zip(result, chars):
+        column.extend(source[start:])
+    return result
 
 
 def _assemble(chars, view, cuts=(), *, gaps=False):

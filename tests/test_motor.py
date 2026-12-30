@@ -62,6 +62,51 @@ def texts(page):
     return ["".join(s["text"] for s in p["spans"]) for p in page.pieces]
 
 
+def test_overprinted_accent_pdf(tmp):
+    """Aksanlar ayrı metin nesneleri. Akıştaki sıradan bağımsız olarak harfe bağlanır."""
+    def draw(page):
+        font = "Times-Roman"
+        for i, (word, sign) in enumerate((("Muller", "¨"), ("Dolar", "´"))):
+            y = 100 + 30 * i
+            start = 80 + pymupdf.get_text_length(word[0], font, 12)
+            off = (pymupdf.get_text_length(word[1], font, 12) - pymupdf.get_text_length(sign, font, 12)) / 2
+            page.insert_text((80, y), word, fontsize=12, fontname=font)
+            page.insert_text((start + off, y - 0.05), sign, fontsize=12, fontname=font)
+    assert texts(first_page(drawn(tmp, draw))) == ["Müller", "Dólar"]
+
+
+def _accent_sample(s, x=100):
+    from types import SimpleNamespace
+    view = SimpleNamespace(left=0, bottom=0, w=200, h=300)
+    style = (10, ("Times", False, False, 0.7, -0.2), (1, 0))
+    chars = ([ord(c) for c in s], [(x, 100, x, 108, x + 4, 98)] * len(s), [style] * len(s),
+             list(range(1, len(s) + 1)))
+    return chars, view
+
+
+def test_overprinted_accent_order():
+    for s, expected in (("a¨", "ä"), ("´u", "ú"), ("¨ı", "ı\u0308")):
+        chars, view = _accent_sample(s)
+        out = pdfmotor._attach_accents(chars, set(), view)
+        assert "".join(map(chr, out[0])) == expected
+        assert all(len(col) == len(expected) for col in out)
+        assert out[3] == [1 if s[0].isalpha() else 2] * len(expected)
+
+
+def test_uncertain_accents_stay_in_place():
+    for s in ("a¨o", "¨a´", "7¨", "B´", "a'", "a¨"):
+        chars, view = _accent_sample(s)
+        assert pdfmotor._attach_accents(chars, {1} if s == "a¨" else set(), view) is chars
+    chars, view = _accent_sample("a¨", -1)
+    assert pdfmotor._attach_accents(chars, set(), view) is chars
+    chars, view = _accent_sample("a¨")
+    chars[3][1] = 1
+    assert pdfmotor._attach_accents(chars, set(), view) is chars
+    chars[3][1] = 2
+    chars[1][1] = (101, 100, 101, 108, 105, 98)
+    assert pdfmotor._attach_accents(chars, set(), view) is chars
+
+
 def test_column_barriers(tmp):
     def frame(page):
         for x in (40, 210, 520):
