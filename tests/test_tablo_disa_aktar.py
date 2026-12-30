@@ -105,6 +105,7 @@ def test_export_ocr_notes(tmp):
     a, b, c = book.worksheets
     assert not a["A2"].comment and "atlandı" in b["A2"].comment.text
     assert not c["A2"].comment and "okunamadı" in c["B2"].comment.text
+    assert c["A3"].comment.author == "PDFMotor-MD"
     note = c["A3"].comment.text
     assert "sayfa 5, satır 2" in note and "13/2" in note and "1372" in note and "Düzeltme" in note
     assert c["A3"].value == _csv_rows(files["liste-tablo-003.csv"])[2][0] == "1372"

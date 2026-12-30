@@ -1,9 +1,9 @@
 ---
-name: pdf-md
+name: pdfmotor-md
 description: Bir PDF'in tamamını başlık hiyerarşili Markdown dosyasına çevirir ve çıktıyı kaynak metinle karakter karakter doğrular; binlerce sayfalık dosyalarda da çalışır. Kullanıcı bir PDF'i (karar derlemesi, kitap, tez, mevzuat, rapor, sözleşme) Markdown'a, md'ye ya da düz metin dosyasına çevirmek; Obsidian, bilgi tabanı, RAG ya da bir LLM projesine yüklemek üzere hazırlamak; ya da uzun bir PDF'i başlıklarına göre Markdown bölüm dosyalarına ayırmak istediğinde kullan. Çıktısı yine PDF olan işler (sayfa bölme, birleştirme, form doldurma, imzalama) ve PDF'ten tek bir bilginin okunması genel pdf skill'inin işidir.
 ---
 
-# PDF → Markdown
+# PDFMotor-MD
 
 Tek betik, üç alt komut (`probe`, `convert`, `verify`). `<skill>` bu SKILL.md'nin bulunduğu klasördür:
 

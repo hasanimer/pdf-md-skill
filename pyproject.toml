@@ -31,9 +31,9 @@ classifiers = [
 ]
 
 [project.urls]
-Documentation = "https://github.com/hasanimer/pdf-md-skill/blob/main/PAKET.md"
-Repository = "https://github.com/hasanimer/pdf-md-skill"
-Issues = "https://github.com/hasanimer/pdf-md-skill/issues"
+Documentation = "https://github.com/hasanimer/pdfmotor-md/blob/main/PAKET.md"
+Repository = "https://github.com/hasanimer/pdfmotor-md"
+Issues = "https://github.com/hasanimer/pdfmotor-md/issues"
 
 [tool.hatch.version]
 path = "scripts/pdfmotor.py"

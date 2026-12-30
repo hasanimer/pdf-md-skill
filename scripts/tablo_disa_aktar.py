@@ -88,7 +88,7 @@ def _xlsx(sheets):
                         note = notes[r, c]
                         if len(note.encode("utf-16-le")) > 65534:
                             note = note[:16000] + "\nAyrıntılar için raporu açın."
-                        sheet.write_comment(r, c, note, {"author": "pdf-md"})
+                        sheet.write_comment(r, c, note, {"author": "PDFMotor-MD"})
                 sheet.set_row(r, min(380, 8 + 16 * lines + (4 if r == 0 else 0)))
     return data.getvalue()
 

@@ -1,6 +1,6 @@
-# pdf-md
+# PDFMotor-MD
 
-[![test](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/hasanimer/pdf-md-skill/actions/workflows/test.yml) [![PyPI](https://img.shields.io/pypi/v/pdfmotor)](https://pypi.org/project/pdfmotor/) [![lisans: MIT](https://img.shields.io/badge/lisans-MIT-blue.svg)](LICENSE)
+[![test](https://github.com/hasanimer/pdfmotor-md/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/hasanimer/pdfmotor-md/actions/workflows/test.yml) [![PyPI](https://img.shields.io/pypi/v/pdfmotor)](https://pypi.org/project/pdfmotor/) [![lisans: MIT](https://img.shields.io/badge/lisans-MIT-blue.svg)](LICENSE)
 
 **Doğrulanabilir PDF → Markdown dönüştürücü.** `convert` komutu PDF'in metnini Markdown'a, yani başlıkları `#` ile işaretlenmiş düz metne çevirir. Ayrı bir komut olan `verify` bu metni kaynak PDF'le karakter karakter karşılaştırır ve farkları sayfasıyla gösterir.
 
@@ -19,11 +19,11 @@ En iyi sonuç tek sütunlu, metin katmanlı belgelerde alınır. **`--ocr`** tar
 Önce git, uv ve Poppler'ı [kurun](#kurulum), sonra depoyu indirin:
 
 ```bash
-git clone https://github.com/hasanimer/pdf-md-skill
+git clone https://github.com/hasanimer/pdfmotor-md
 ```
 
 ```bash
-cd pdf-md-skill
+cd pdfmotor-md
 ```
 
 Belgenin uygun olup olmadığına bakın. `belge.pdf` yerine kendi dosyanızın yolunu yazın; adında boşluk varsa tırnak içine alın (`"Yargıtay Kararı 2024.pdf"`):
@@ -154,7 +154,7 @@ pip install pdfmotor
 Aynı depo bir Claude Code skill'idir. Skill klasörüne indirdikten sonra "şu PDF'i Markdown'a çevir" demek yeterlidir; Claude aynı komutları çalıştırır, farkları ve çıktıdan birkaç kesiti okur. **Bu yolda belgenin okunan bölümleri Anthropic'in sunucularına gider;** belgenin bilgisayarınızda kalması gerekiyorsa komutları kendiniz çalıştırın.
 
 ```bash
-git clone https://github.com/hasanimer/pdf-md-skill "$HOME/.claude/skills/pdf-md"
+git clone https://github.com/hasanimer/pdfmotor-md "$HOME/.claude/skills/pdfmotor-md"
 ```
 
 ## Kullanım
@@ -408,7 +408,7 @@ uv run tests/test_motor.py
 
 GitHub'da dönüştürücü eski ve yeni Poppler'la Ubuntu'da, motor paketi Linux, macOS ve Windows'ta sınanır. Gerçek OCR testleri için Tesseract ve `tur` gerekir. Eksikse bu testler atlanır. Testler örnek PDF'leri PyMuPDF (AGPL-3.0) ile çizer. Araç çalışırken onu kurmaz ve kullanmaz.
 
-Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-skill/issues) açarak bildirebilirsiniz. Kayıtlar herkese açıktır: gizli ya da kişisel veri içeren belgeyi eklemeyin, `verify` çıktısında belgeden parçalar bulunduğunu da unutmayın.
+Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdfmotor-md/issues) açarak bildirebilirsiniz. Kayıtlar herkese açıktır: gizli ya da kişisel veri içeren belgeyi eklemeyin, `verify` çıktısında belgeden parçalar bulunduğunu da unutmayın.
 
 ## Lisans
 
@@ -418,7 +418,7 @@ Yanlış çıkan bir belgeyi [sorun kaydı](https://github.com/hasanimer/pdf-md-
 
 ## English
 
-**A PDF → Markdown converter whose output you can verify.** `convert` turns the text of a PDF into Markdown, inferring headings and paragraphs from fonts and positions. A separate command, `verify`, compares that text with the source PDF character by character and lists the differences with their page numbers.
+**PDFMotor-MD converts PDF files to Markdown and lets you verify the result.** `convert` turns the text of a PDF into Markdown, inferring headings and paragraphs from fonts and positions. A separate command, `verify`, compares that text with the source PDF character by character and lists the differences with their page numbers.
 
 - **Converts with PDFium.** Its own engine, built on the PDF library used by Chrome, reads the text.
 - **Verifies independently with Poppler.** A second engine that plays no part in the conversion reads the same PDF again, and the two texts are compared.
@@ -438,11 +438,11 @@ You need git and two more things:
 On macOS: `brew install uv poppler`. On Debian/Ubuntu: `sudo apt install git poppler-utils`, plus uv. On Windows with Scoop: `scoop install git uv poppler`. Then:
 
 ```bash
-git clone https://github.com/hasanimer/pdf-md-skill
+git clone https://github.com/hasanimer/pdfmotor-md
 ```
 
 ```bash
-cd pdf-md-skill
+cd pdfmotor-md
 ```
 
 ```bash
@@ -519,7 +519,7 @@ pip install pdfmotor
 
 ### Claude Code (optional)
 
-The repository is also a Claude Code skill. Clone it into `~/.claude/skills/pdf-md` and ask Claude to convert a PDF. The parts of the document that Claude reads are then sent to Anthropic; run the commands yourself if the document must stay on your machine.
+The repository is also a Claude Code skill. Clone it into `~/.claude/skills/pdfmotor-md` and ask Claude to convert a PDF. The parts of the document that Claude reads are then sent to Anthropic; run the commands yourself if the document must stay on your machine.
 
 ### Limits
 

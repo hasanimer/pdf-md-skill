@@ -2,7 +2,7 @@
 
 PDF'ten konumlu ve stilli metin çıkaran, ücretsiz ve serbest lisanslı (MIT) motor. Dosyayı Google'ın PDFium'u çözer; `pdfmotor` harfleri satır parçalarına toplar, puntoyu, kalını ve italiği belirler, PDFium'un sessizce atladığı harfleri geri getirir. Türkçe hukuk metinleriyle geliştirildi ve sınandı.
 
-**Bu paket yalnız metin çıkarma motorudur.** Markdown üretmez, çıktıyı doğrulamaz, komut satırı aracı içermez. PDF'i Markdown'a çeviren ve sonucu ikinci bir motorla doğrulayan araç [pdf-md deposundadır](https://github.com/hasanimer/pdf-md-skill); bu motoru içinde taşır, paketin kurulmasını gerektirmez.
+**Bu paket yalnız metin çıkarma motorudur.** Markdown üretmez, çıktıyı doğrulamaz, komut satırı aracı içermez. [PDFMotor-MD](https://github.com/hasanimer/pdfmotor-md) PDF'i Markdown'a çevirir ve sonucu ikinci bir motorla doğrular. Motoru içinde taşıdığı için bu paketi ayrıca kurmanız gerekmez.
 
 *[English below](#english)*
 
@@ -105,7 +105,7 @@ with Document("belge.pdf") as doc:
 
 Free, MIT-licensed engine that extracts positioned, styled text from PDFs. PDFium parses the file; `pdfmotor` groups characters into line pieces with font size, bold and italic, and restores characters PDFium silently drops, such as Turkish `İ`, `ş` and `ğ` in fonts that are not embedded. It also reads filled form fields and on-page notes, tells line-end hyphens from soft hyphens, and reports invisible OCR layers, rotated text, images and ruled tables.
 
-**This package contains the text extraction engine only.** It does not produce Markdown, does not verify anything and has no command-line tool. The PDF → Markdown converter that verifies its output against a second engine lives in the [pdf-md repository](https://github.com/hasanimer/pdf-md-skill), which bundles this engine.
+**This package contains the text extraction engine only.** It does not produce Markdown, does not verify anything and has no command-line tool. [PDFMotor-MD](https://github.com/hasanimer/pdfmotor-md) converts PDFs to Markdown and verifies the output using a second engine. It bundles `pdfmotor`.
 
 - `Document(path)` opens a file; `doc.page(n)` and `doc.pages(first, last)` return pages, numbered from 1. `PdfError.reason` is `"password"` or `"broken"`; a missing file raises `FileNotFoundError`.
 - `page.pieces` holds dictionaries with `x0`, `y0`, `x1`, `y1`, `base`, `size` and `spans`; each span has `text`, `size`, `font`, `bold` and `ital`. Units are points, origin at the top left of the page as displayed.
@@ -122,4 +122,4 @@ Docstrings and error messages are in Turkish. The interface may change before 1.
 
 ## Lisans
 
-[MIT](https://github.com/hasanimer/pdf-md-skill/blob/main/LICENSE). pypdfium2 ve içindeki PDFium BSD-3-Clause / Apache-2.0 lisanslıdır; kapalı kaynak ürünlerde de kullanılabilir.
+[MIT](https://github.com/hasanimer/pdfmotor-md/blob/main/LICENSE). pypdfium2 ve içindeki PDFium BSD-3-Clause / Apache-2.0 lisanslıdır; kapalı kaynak ürünlerde de kullanılabilir.

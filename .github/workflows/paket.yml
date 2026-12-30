@@ -1,7 +1,7 @@
 # pdfmotor paketini derler ve kurulmuş haliyle üç işletim sisteminde dener.
 # main'deki bir commit'e "pdfmotor-v0.1.0" gibi bir etiket gönderilirse, denemeler geçince PyPI'a yükler. Etiket
 # __version__ ile aynı olmalıdır.
-# PyPI'daki yayıncı ayarı: proje pdfmotor, sahip hasanimer, depo pdf-md-skill, iş akışı paket.yml, ortam pypi.
+# PyPI'daki yayıncı ayarı: proje pdfmotor, sahip hasanimer, depo pdfmotor-md, iş akışı paket.yml, ortam pypi.
 # GitHub'daki pypi ortamında "Required reviewers" açık olmalıdır: her yayın elle onay bekler.
 name: paket
 on:
